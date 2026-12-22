@@ -134,3 +134,11 @@ root = "LeanVirtio.Oracle.Main"
 name = "trace_export"
 root = "LeanVirtio.Tools.TraceExport.Main"
 supportInterpreter = true
+
+# Opt-in certificates. Keep the experimental profiles out of the trusted
+# spec umbrella, the default targets and the traceability export.
+[[lean_lib]]
+name = "DeviceContracts"
+srcDir = "experiments"
+roots = ["Contracts"]
+globs = ["Contracts.*"]
