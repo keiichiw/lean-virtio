@@ -17,3 +17,4 @@ module
 public import Contracts.Proofs.Framework
 public import Contracts.Proofs.Entropy
 public import Contracts.Proofs.Console.Certificate
+public import Contracts.Proofs.ConsoleRuntime
