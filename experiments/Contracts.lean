@@ -19,3 +19,4 @@ public import Contracts.Proofs.Entropy
 public import Contracts.Proofs.Console.Certificate
 public import Contracts.Proofs.ConsoleRuntime
 public import Contracts.Proofs.Block.Semantics
+public import Contracts.Proofs.Block
