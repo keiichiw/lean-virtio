@@ -22,3 +22,4 @@ public import Contracts.Proofs.Block.Semantics
 public import Contracts.Proofs.Block
 public import Contracts.Proofs.Net.Core
 public import Contracts.Proofs.Net
+public import Contracts.Proofs.NetRuntime
