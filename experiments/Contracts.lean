@@ -20,3 +20,4 @@ public import Contracts.Proofs.Console.Certificate
 public import Contracts.Proofs.ConsoleRuntime
 public import Contracts.Proofs.Block.Semantics
 public import Contracts.Proofs.Block
+public import Contracts.Proofs.Net.Core
