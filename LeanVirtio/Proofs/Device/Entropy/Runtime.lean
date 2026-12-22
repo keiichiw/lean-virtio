@@ -48,6 +48,7 @@ module
 public import LeanVirtio.Spec.Device.Entropy.Runtime
 public import LeanVirtio.Proofs.Device.Entropy.Protocol
 public import LeanVirtio.Proofs.Device.Runtime
+public import LeanVirtio.Proofs.Device.Interface
 public meta import LeanVirtio.Trace.Attr
 import all LeanVirtio.Trace.Attr
 
@@ -2213,7 +2214,275 @@ theorem T_entropy_mmio_explicitFill_packed_inOrder_precedence
     hReq, hInOrd, hHead, hBne, Bool.and_self, hOpEq]
   exact ⟨trivial, trivial, cfgIrq, rfl⟩
 
+/-! ## 7. Unified `VirtioDeviceLawful` Contract & Runtime Equivalence (§5.4) -/
+
+/-- Declarative invariants for the §5.4 Entropy Device (`entropyDeviceSpec`). -/
+def entropyDeviceInvariants : VirtioDeviceInvariants entropyDeviceSpec :=
+  { ConfigValid           := fun _ => True
+    TransportConfigCompat := fun _ _ _ _ => True
+    StateInv              := fun _ _ => True
+    FeaturesLockedInv     := fun _ _ _ => True }
+
+private theorem stepPciDevice_status_ok_transport_eq_ent {St : Type}
+    (proto : DeviceProtocol St) (pciCfg : PciDeviceConfig) (pol : QueuePolicy)
+    (ds : PciDeviceState St) (val : Nat) (memAvailIdx : Option UInt16)
+    (ds1 : PciDeviceState St) (tOk : PciState) (kOut : Option BridgeStepOutcome)
+    (hNe : val ≠ 0)
+    (hPair : stepPciDevice proto pciCfg pol ds (.transport (.writeCommon PCI_COMMON_STATUS 1 val) memAvailIdx) =
+      (ds1, .transportStep (.ok tOk) kOut)) :
+    ds1.bridged.transport = tOk := by
+  have hNot0 : (val == 0) = false := beq_false_of_ne hNe
+  have hNotEn : (PCI_COMMON_STATUS == PCI_COMMON_Q_ENABLE) = false := by decide
+  unfold stepPciDevice at hPair; dsimp only at hPair
+  simp only [Bool.false_eq_true, ↓reduceIte] at hPair
+  split at hPair
+  · cases hPair
+  · unfold stepPciBridged at hPair
+    cases hP : stepPci pciCfg ds.bridged.transport (.writeCommon PCI_COMMON_STATUS 1 val) with
+    | readOk _ _ | featuresRejected _ | rejected _ _ =>
+      rw [hP] at hPair; cases hPair
+    | ok t' =>
+      rw [hP] at hPair
+      simp only [hNot0, hNotEn, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hPair
+      cases hPair; rfl
+
+private theorem stepMmioDevice_status_ok_transport_eq_ent {St : Type}
+    (proto : DeviceProtocol St) (mmioCfg : MmioDeviceConfig) (pol : QueuePolicy)
+    (ds : MmioDeviceState St) (val : Nat) (memAvailIdx : Option UInt16)
+    (ds1 : MmioDeviceState St) (tOk : MmioState) (kOut : Option BridgeStepOutcome)
+    (hNe : val % U32_MOD ≠ 0)
+    (hPair : stepMmioDevice proto mmioCfg pol ds (.transport (.writeReg MMIO_REG_STATUS 4 val) memAvailIdx) =
+      (ds1, .transportStep (.ok tOk) kOut)) :
+    ds1.bridged.transport = tOk := by
+  have hNot0 : (val % U32_MOD == 0) = false := beq_false_of_ne hNe
+  have hNotReady : (MMIO_REG_STATUS == MMIO_REG_QUEUE_READY) = false := by decide
+  have hNotQCfg : isMmioQueueConfigOffset MMIO_REG_STATUS = false := by decide
+  have hNotNotif : (MMIO_REG_STATUS == MMIO_REG_QUEUE_NOTIFY) = false := by decide
+  unfold stepMmioDevice at hPair; dsimp only at hPair
+  simp only [Bool.false_eq_true, ↓reduceIte] at hPair
+  split at hPair
+  · cases hPair
+  · unfold stepMmioBridged at hPair
+    cases hM : stepMmio mmioCfg ds.bridged.transport (.writeReg MMIO_REG_STATUS 4 val) with
+    | readOk _ _ | featuresRejected _ | rejected _ _ =>
+      rw [hM] at hPair; cases hPair
+    | ok t' =>
+      rw [hM] at hPair
+      simp only [hNot0, hNotReady, hNotQCfg, hNotNotif, Bool.and_false, Bool.false_and,
+        Bool.false_eq_true, ↓reduceIte] at hPair
+      cases hPair; rfl
+
+/-- **Mandatory Chapter 5 Contract Proof for §5.4 Entropy Device**:
+    Proves all 20 obligations of `VirtioDeviceLawful` (static identity, feature isolation,
+    bidirectional `*_iff` configs, lifecycle/chain invariant preservation, config-write/queue-narrowing
+    hook safety, and constructive non-vacuity/dual-polarity reachability). -/
+theorem T_entropy_device_lawful :
+    VirtioDeviceLawful entropyDeviceSpec entropyDeviceInvariants where
+  valid_device_id := by decide
+  valid_queue_bounds :=
+    ⟨by decide, by decide, fun maxQ hMax => by
+      simp only [entropyDeviceSpec, entropyProfile, ENTROPY_NUM_QUEUES, Option.some.injEq] at hMax
+      subst hMax
+      decide⟩
+  defined_features_in_device_slots := by decide
+  feature_deps_in_allowed_slots := fun dep hMem => by
+    simp [entropyDeviceSpec, entropyProfile] at hMem
+  config_space_profile_coherent := fun _ => rfl
+  protocol_profile_eq := fun _ => rfl
+  configValid_iff := fun _ => ⟨fun _ => trivial, fun _ => rfl⟩
+  transportConfigCompat_iff := fun _ _ _ _ => ⟨fun _ => trivial, fun _ => rfl⟩
+  initState_inv := fun _ _ => trivial
+  onReset_preserves_inv := fun _ _ _ _ => trivial
+  onReset_idempotent := fun _ _ => rfl
+  onQueueReset_preserves_inv := fun _ _ _ _ _ => ⟨trivial, fun _ _ => trivial⟩
+  onFeaturesLocked_sound := fun _ _ _ _ _ => ⟨trivial, trivial⟩
+  handleChain_preserves_inv := fun cfg st qIdx reqBytes hasR hasW wCap _ _ => by
+    dsimp only [entropyDeviceSpec]
+    cases (entropyProtocol cfg).handleChain st qIdx reqBytes hasR hasW wCap <;>
+      exact ⟨trivial, fun _ _ => trivial⟩
+  handleChain_oob_queue_faults := fun cfg st maxQ qIdx reqBytes hasR hasW wCap hMax hGe => by
+    simp only [entropyDeviceSpec, entropyProfile, ENTROPY_NUM_QUEUES, Option.some.injEq] at hMax
+    subst hMax
+    have hNe : (qIdx != ENTROPY_REQUESTQ) = true := by
+      unfold ENTROPY_REQUESTQ; simp [bne_iff_ne]; omega
+    exact ⟨st, .unexpectedQueue qIdx, by simp [entropyDeviceSpec, entropyProtocol, handleEntropyChain, hNe]⟩
+  initConfigBytes_length := fun _ sz _ _ _ => List.length_replicate
+  onConfigWrite_preserves_inv := fun _ _ _ _ _ _ _ _ _ _ _ _ _ h => by cases h
+  onConfigWrite_suspended_not_handled := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by cases h
+  onConfigWrite_empty_config_not_handled := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by cases h
+  onFeaturesLockedQueues_sound := fun _ _ qs => ⟨rfl, fun _ q' h => ⟨q', h, rfl⟩⟩
+  pci_config_inhabited := by
+    let ram : RamLayout := { ranges := [{ addr := 0x100000000, len := 0x100000 }] }
+    let entCfg : EntropyConfig := { pool := [0xA5, 0x5A] }
+    have hValid := (T_entropy_pci_config_valid_mk ram 8 0 false 0 false
+      (by decide) (by decide) (Or.inr (by decide)) (by decide)).1
+    exact ⟨entCfg, mkEntropyPciConfig ram 8 0 false 0 false, trivial, by
+      simpa [VirtioDeviceSpec.pciConfigValid, entropyDeviceSpec] using hValid⟩
+  mmio_config_inhabited := by
+    let ram : RamLayout := { ranges := [{ addr := 0x100000000, len := 0x100000 }] }
+    let entCfg : EntropyConfig := { pool := [0xA5, 0x5A] }
+    have hValid := (T_entropy_mmio_config_valid_mk ram 8 0 0
+      (by decide) (by decide) (by decide)).1
+    exact ⟨entCfg, mkEntropyMmioConfig ram 8 0 0, trivial, by
+      simpa [VirtioDeviceSpec.mmioConfigValid, entropyDeviceSpec] using hValid⟩
+  chain_completion_inhabited := by
+    let entCfg : EntropyConfig := { pool := [0xA5, 0x5A] }
+    refine ⟨entCfg, initEntropyState, (fun _ => 0), ENTROPY_REQUESTQ, [], [GuestRange.mk 0x10000 2],
+      { cursor := 2, totalBytesServed := 2, requestsServed := 1 },
+      writeConsumerStream (fun _ => 0) [GuestRange.mk 0x10000 2] [0xA5, 0x5A], 2,
+      trivial, trivial, rfl⟩
+  chain_fault_inhabited := by
+    let entCfg : EntropyConfig := { pool := [0xA5, 0x5A] }
+    refine ⟨entCfg, initEntropyState, (fun _ => 0), 1, [], [GuestRange.mk 0x10000 2],
+      initEntropyState, (fun _ => 0), .unexpectedQueue 1,
+      trivial, trivial, rfl⟩
+
+/-- **Entropy PCI Unified Interface Equivalence**:
+    `initVirtioPciState entropyDeviceSpec` equals `initEntropyPciState` unconditionally, and
+    `stepVirtioPci entropyDeviceSpec` equals `stepEntropyPci` for every state whose config space
+    matches `List.replicate pciCfg.configSpaceSize 0` (automatically satisfied under `VirtioPciInv`). -/
+theorem T_entropy_interface_pci_eq
+    (entCfg : EntropyConfig) (pciCfg : PciDeviceConfig) (pol : QueuePolicy) (mem : ByteMem) :
+    initVirtioPciState entropyDeviceSpec entCfg pciCfg mem = initEntropyPciState entCfg pciCfg mem ∧
+    (∀ (ds : EntropyPciState) (act : PciDeviceAction),
+      ds.bridged.transport.configSpace.bytes = List.replicate pciCfg.configSpaceSize 0 →
+      stepVirtioPci entropyDeviceSpec entCfg pciCfg pol ds act = stepEntropyPci entCfg pciCfg pol ds act) := by
+  constructor
+  · rfl
+  · intro ds act hBytes
+    cases act with
+    | queue qAct => rfl
+    | transport tAct memAvailIdx =>
+      cases tAct with
+      | writeDeviceConfig _ _ _ => rfl
+      | writeCommon offset width val =>
+        unfold stepVirtioPci stepEntropyPci; dsimp only [entropyDeviceSpec]
+        split
+        · rename_i hRst
+          simp only [Bool.and_eq_true, beq_iff_eq] at hRst
+          rcases hRst with ⟨⟨rfl, rfl⟩, rfl⟩
+          have hT := (T_pci_reset_complete pciCfg ds.bridged.transport).1
+          have hNe : (0 == STATUS_INIT_FEATURES_OK) = false := by decide
+          have hStep : stepPciDevice (entropyProtocol entCfg) pciCfg pol ds
+              (.transport (.writeCommon PCI_COMMON_STATUS 1 0) memAvailIdx) =
+              ({ bridged := { transport := resetPciState pciCfg ds.bridged.transport.configSpace, activeQueues := [] },
+                 mem := ds.mem, devState := (entropyProtocol entCfg).onReset ds.devState },
+               .transportStep (.ok (resetPciState pciCfg ds.bridged.transport.configSpace)) none) := by
+            unfold stepPciDevice stepPciBridged
+            simp only [hT, hNe, beq_self_eq_true, Bool.and_self, Bool.false_eq_true,
+              Bool.and_false, Bool.false_and, ↓reduceIte]
+          rw [hStep]
+          simp only [resetPciState, initPciState, ← hBytes]
+        · split
+          · rename_i _ hFok
+            simp only [Bool.and_eq_true, beq_iff_eq] at hFok
+            rcases hFok with ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, _⟩, _⟩
+            cases hPair : stepPciDevice (entropyProtocol entCfg) pciCfg pol ds
+                (.transport (.writeCommon PCI_COMMON_STATUS 1 STATUS_INIT_FEATURES_OK) memAvailIdx) with
+            | mk ds1 res =>
+              cases res with
+              | queueStep _ => rfl
+              | transportStep tOut kOut =>
+                cases tOut with
+                | ok tOk =>
+                  have hTok := stepPciDevice_status_ok_transport_eq_ent (entropyProtocol entCfg) pciCfg pol ds
+                    STATUS_INIT_FEATURES_OK memAvailIdx ds1 tOk kOut (by decide) hPair
+                  subst hTok; rfl
+                | readOk _ _ | featuresRejected _ | rejected _ _ => rfl
+          · rfl
+      | readCommon _ _ | readIsr | notifyQueue _ _ | readDeviceConfig _ _ | deviceUpdateConfig _ _
+      | deviceSignalUsed _ | deviceSignalNeedsReset | completeQueueReset _
+      | deviceCompleteSuspend _ | deviceCompleteResume _ => rfl
+
+/-- **Entropy MMIO Unified Interface Equivalence**:
+    `initVirtioMmioState entropyDeviceSpec` equals `initEntropyMmioState` unconditionally, and
+    `stepVirtioMmio entropyDeviceSpec` equals `stepEntropyMmio` for every state whose config space
+    matches `List.replicate mmioCfg.configSpaceSize 0` (automatically satisfied under `VirtioMmioInv`). -/
+theorem T_entropy_interface_mmio_eq
+    (entCfg : EntropyConfig) (mmioCfg : MmioDeviceConfig) (pol : QueuePolicy) (mem : ByteMem) :
+    initVirtioMmioState entropyDeviceSpec entCfg mmioCfg mem = initEntropyMmioState entCfg mmioCfg mem ∧
+    (∀ (ds : EntropyMmioState) (act : MmioDeviceAction),
+      ds.bridged.transport.configSpace.bytes = List.replicate mmioCfg.configSpaceSize 0 →
+      stepVirtioMmio entropyDeviceSpec entCfg mmioCfg pol ds act = stepEntropyMmio entCfg mmioCfg pol ds act) := by
+  constructor
+  · rfl
+  · intro ds act hBytes
+    cases act with
+    | queue qAct => rfl
+    | transport tAct memAvailIdx =>
+      cases tAct with
+      | writeReg offset width val =>
+        unfold stepVirtioMmio stepEntropyMmio; dsimp only [entropyDeviceSpec]
+        split
+        · rename_i hGe
+          split
+          · rename_i hPh
+            have hNotPh : (mmioCfg.deviceId != MMIO_DEVICE_ID_PLACEHOLDER) = false := by
+              simp [bne, hPh]
+            unfold stepMmioDevice stepMmioBridged stepMmio stepMmioWrite
+            dsimp only
+            simp [hPh, hNotPh]
+          · rfl
+        · split
+          · rename_i hNotCfg hRst
+            simp only [Bool.and_eq_true, beq_iff_eq] at hRst
+            rcases hRst with ⟨⟨rfl, rfl⟩, hV0⟩
+            by_cases hPh : (mmioCfg.deviceId == MMIO_DEVICE_ID_PLACEHOLDER) = true
+            · have hNotPh : (mmioCfg.deviceId != MMIO_DEVICE_ID_PLACEHOLDER) = false := by
+                simp [bne, hPh]
+              have hStepPh : stepMmioDevice (entropyProtocol entCfg) mmioCfg pol ds
+                  (.transport (.writeReg MMIO_REG_STATUS 4 val) memAvailIdx) =
+                  (ds, .transportStep (.rejected .placeholderDevice ds.bridged.transport) none) := by
+                unfold stepMmioDevice stepMmioBridged stepMmio stepMmioWrite
+                dsimp only; simp [hPh, hNotPh]
+              rw [hStepPh]
+            · have hPhF : (mmioCfg.deviceId == MMIO_DEVICE_ID_PLACEHOLDER) = false := Bool.eq_false_iff.mpr hPh
+              have hR0 := validateStatusWrite_zero_always_resets ds.bridged.transport.status
+                (deviceOfferedFeaturesValid .mmio mmioCfg.offeredFeatures mmioCfg.featureDeps &&
+                 driverAcceptedFeaturesValid .mmio mmioCfg.offeredFeatures ds.bridged.transport.driverFeatures mmioCfg.featureDeps)
+                (ds.bridged.transport.featuresLocked && hasFeatureBit ds.bridged.transport.driverFeatures VIRTIO_F_SUSPEND)
+              have hWOk : (4 != 4 || MMIO_REG_STATUS % 4 != 0) = false := by decide
+              have hStEq : stepMmio mmioCfg ds.bridged.transport (.writeReg MMIO_REG_STATUS 4 val) =
+                  .ok (resetMmioState mmioCfg ds.bridged.transport.configSpace) := by
+                unfold stepMmio stepMmioWrite
+                simp only [hPhF, hNotCfg, hWOk, Bool.false_eq_true, ↓reduceIte]
+                simp only [MMIO_REG_STATUS, hV0, hR0]
+              have hNeFok : (0 == STATUS_INIT_FEATURES_OK) = false := by decide
+              have hStep : stepMmioDevice (entropyProtocol entCfg) mmioCfg pol ds
+                  (.transport (.writeReg MMIO_REG_STATUS 4 val) memAvailIdx) =
+                  ({ bridged := { transport := resetMmioState mmioCfg ds.bridged.transport.configSpace, activeQueues := [] },
+                     mem := ds.mem, devState := (entropyProtocol entCfg).onReset ds.devState },
+                   .transportStep (.ok (resetMmioState mmioCfg ds.bridged.transport.configSpace)) none) := by
+                unfold stepMmioDevice stepMmioBridged
+                simp only [hStEq, hV0, hNeFok, beq_self_eq_true, Bool.and_self, Bool.false_eq_true,
+                  Bool.and_false, Bool.false_and, ↓reduceIte]
+              rw [hStep]
+              simp only [resetMmioState, initMmioState, ← hBytes]
+          · split
+            · rename_i _ _ hFok
+              simp only [Bool.and_eq_true, beq_iff_eq] at hFok
+              rcases hFok with ⟨⟨⟨⟨rfl, rfl⟩, hVMod⟩, _⟩, _⟩
+              cases hPair : stepMmioDevice (entropyProtocol entCfg) mmioCfg pol ds
+                  (.transport (.writeReg MMIO_REG_STATUS 4 val) memAvailIdx) with
+              | mk ds1 res =>
+                cases res with
+                | queueStep _ => rfl
+                | transportStep tOut kOut =>
+                  cases tOut with
+                  | ok tOk =>
+                    have hTok := stepMmioDevice_status_ok_transport_eq_ent (entropyProtocol entCfg) mmioCfg pol ds
+                      val memAvailIdx ds1 tOk kOut (by rw [hVMod]; decide) hPair
+                    subst hTok; rfl
+                  | readOk _ _ | featuresRejected _ | rejected _ _ => rfl
+            · rfl
+      | readReg _ _ | deviceSignalUsed _ | deviceUpdateConfig _ _ | deviceSignalNeedsReset
+      | completeQueueReset _ | deviceCompleteSuspend _ | deviceCompleteResume _ => rfl
+
 /-! ## OASIS §5.4 Bridged Traceability Bindings (Refinement Theorems) -/
+
+attribute [oasis "entropy.conformance.driver_and_device_clauses" refinement] T_entropy_device_lawful
+attribute [oasis "entropy.conformance.driver_and_device_clauses" refinement] T_entropy_interface_pci_eq
+attribute [oasis "entropy.conformance.driver_and_device_clauses" refinement] T_entropy_interface_mmio_eq
 
 attribute [oasis "entropy.profile.id_and_single_requestq" refinement] T_entropy_pci_config_valid_mk
 attribute [oasis "entropy.profile.id_and_single_requestq" refinement] T_entropy_mmio_config_valid_mk

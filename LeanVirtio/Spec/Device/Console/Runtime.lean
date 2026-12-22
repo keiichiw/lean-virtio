@@ -31,6 +31,7 @@ module
 
 public import LeanVirtio.Spec.Device.Console.Protocol
 public import LeanVirtio.Spec.Device.Runtime
+public import LeanVirtio.Spec.Device.Interface
 public meta import LeanVirtio.Trace.Attr
 import all LeanVirtio.Trace.Attr
 
@@ -513,6 +514,67 @@ def stepConsoleMmioHost
           -- §5.3.6.2: non-resize control events do not modify `virtio_console_config` bytes.
           | _ => ({ ds with devState := dev' }, .controlEmitted false)
 
+/-! ## 5. Unified `VirtioDeviceSpec` Instantiation (§5.3) -/
+
+/-- Device-specific driver configuration-space write handler for §5.3 Console (§5.3.4, §5.3.5.1, §3.4.1):
+    enforces `ConfigSpaceState.accessValid`, handles pre-init `emerg_wr` (`offset = 8`, width `1` or `4`)
+    when `VIRTIO_CONSOLE_F_EMERG_WRITE` is offered and `VIRTIO_STATUS_SUSPEND` is clear, rejects
+    read-only fields (`cols`/`rows`/`max_nr_ports`), and rejects trailing padding writes. -/
+def consoleOnConfigWrite
+    (_conCfg : ConsoleConfig) -- §5.3.4: Console config-write rules depend only on offered features, status, and config-space bounds
+    (offeredFeatures : Nat)
+    (_driverFeatures : Nat) -- §5.3.5.1: `emerg_wr` depends on offered `VIRTIO_CONSOLE_F_EMERG_WRITE`, not negotiated driver features
+    (status : Nat) (cs : ConfigSpaceState) (st : ConsoleState)
+    (cfgOff width val : Nat) : DeviceConfigWriteOutcome ConsoleState :=
+  if !cs.accessValid cfgOff width then
+    .rejectOutOfBounds
+  else if cfgOff == CONSOLE_CFG_OFF_EMERG_WR then
+    if !statusHasBit status VIRTIO_STATUS_SUSPEND &&
+        consoleEmergWriteAllowed offeredFeatures cfgOff width then
+      .handled (applyConsoleEmergWrite st (UInt32.ofNat (val % U32_MOD))) none
+    else
+      .rejectNotAllowed
+  else if cfgOff < CONSOLE_CFG_OFF_EMERG_WR then
+    .rejectReadOnly
+  else
+    .rejectNotAllowed
+
+/-- Post-`FEATURES_OK` queue-table narrowing hook for §5.3 Console (§5.3.2): when a multiport-capable
+    device locks features without `VIRTIO_CONSOLE_F_MULTIPORT`, mark queues `≥ 2` unavailable. -/
+def consoleOnFeaturesLockedQueues
+    (conCfg : ConsoleConfig) (driverFeatures : Nat) (qs : List QueueSlotConfig) :
+    List QueueSlotConfig :=
+  if conCfg.multiport && !hasFeatureBit driverFeatures VIRTIO_CONSOLE_F_MULTIPORT then
+    disableNonPort0Queues qs
+  else
+    qs
+
+/-- Device-to-transport configuration compatibility check for §5.3 Console (§5.3.2, §5.3.3):
+    requires `conCfg.multiport` to match offered `VIRTIO_CONSOLE_F_MULTIPORT` and exact queue count. -/
+def consoleTransportConfigCompat
+    (conCfg : ConsoleConfig) (offeredFeatures : Nat)
+    (queueMaxSizes : List Nat)
+    (_configSpaceSize : Nat) : Bool := -- §5.3.4: minimum 12-byte config-space size is enforced by `consoleProfile`
+  (conCfg.multiport == hasFeatureBit offeredFeatures VIRTIO_CONSOLE_F_MULTIPORT) &&
+  decide (queueMaxSizes.length = consoleNumQueues conCfg.multiport conCfg.maxNrPorts)
+
+/-- Independent declarative device-to-transport compatibility predicate for §5.3 Console (§5.3.2, §5.3.3). -/
+structure ConsoleTransportConfigCompatProp
+    (conCfg : ConsoleConfig) (offeredFeatures : Nat)
+    (queueMaxSizes : List Nat) (_configSpaceSize : Nat) : Prop where
+  multiport_matches : conCfg.multiport = hasFeatureBit offeredFeatures VIRTIO_CONSOLE_F_MULTIPORT
+  queue_count_exact : queueMaxSizes.length = consoleNumQueues conCfg.multiport conCfg.maxNrPorts
+
+/-- Unified `VirtioDeviceSpec` instantiation for the OASIS VIRTIO 1.4 §5.3 Console Device. -/
+def consoleDeviceSpec : VirtioDeviceSpec ConsoleConfig ConsoleState :=
+  { profile                := consoleProfile
+    configValid            := consoleConfigValid
+    transportConfigCompat  := consoleTransportConfigCompat
+    protocol               := consoleProtocol
+    initConfigBytes        := initConsoleConfigBytesPadded
+    onConfigWrite          := consoleOnConfigWrite
+    onFeaturesLockedQueues := consoleOnFeaturesLockedQueues }
+
 /-! ## OASIS §5.3 Bridged Traceability Bindings -/
 
 attribute [oasis "console.emerg.allow_unconfigured_write" definition] stepConsolePciEmergWrite
@@ -522,6 +584,7 @@ attribute [oasis "console.ports.one_or_more_and_queues" definition] mkConsolePci
 attribute [oasis "console.ports.one_or_more_and_queues" definition] mkConsoleMmioConfig
 attribute [oasis "console.ports.one_or_more_and_queues" definition] consolePciConfigValid
 attribute [oasis "console.ports.one_or_more_and_queues" definition] consoleMmioConfigValid
+attribute [oasis "console.conformance.driver_and_device_clauses" definition] consoleDeviceSpec
 
 attribute [oasis "console.multiport.multiple_console_ports" definition] configureConsoleFeatures
 attribute [oasis "console.multiport.multiple_console_ports" definition] stepConsolePciHost

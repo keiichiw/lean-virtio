@@ -27,6 +27,7 @@ public import LeanVirtio.Proofs.Device.Framework
 public import LeanVirtio.Proofs.Device.Entropy.Protocol
 public import LeanVirtio.Proofs.Device.Console.Protocol
 public import LeanVirtio.Proofs.Device.Runtime
+public import LeanVirtio.Proofs.Device.Interface
 public import LeanVirtio.Proofs.Device.Entropy.Runtime
 public import LeanVirtio.Proofs.Device.Console.Runtime
 public import LeanVirtio.Proofs.Witnesses.Device.Entropy

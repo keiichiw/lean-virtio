@@ -54,6 +54,7 @@ lean-virtio/
 │   │   └── Device/               # §5 devices, one directory per concrete device
 │   │       ├── Framework.lean    # DeviceProtocol / DeviceProfile
 │   │       ├── Runtime.lean      # Generic transport-bridged device runtime
+│   │       ├── Interface.lean    # Shared VirtioDeviceSpec interface & generic PCI/MMIO steppers
 │   │       ├── Console/{Protocol,Runtime}.lean
 │   │       └── Entropy/{Protocol,Runtime}.lean
 │   │
@@ -66,7 +67,7 @@ lean-virtio/
 │   │   ├── Transport.lean
 │   │   ├── Transport/{Pci,Mmio,Runtime}.lean
 │   │   ├── Device.lean
-│   │   ├── Device/{Framework,Runtime,Console/{Protocol,Runtime},Entropy/{Protocol,Runtime}}.lean
+│   │   ├── Device/{Framework,Runtime,Interface,Console/{Protocol,Runtime},Entropy/{Protocol,Runtime}}.lean
 │   │   └── Witnesses/            # Constructive positive & negative non-vacuity witnesses
 │   │       ├── Virtqueue.lean  VirtqueueStateMachine.lean  VirtqueueNegative.lean
 │   │       ├── Transport.lean
@@ -134,12 +135,58 @@ lean-virtio/
    specification definitions (plus minimal `Decidable` / termination obligations required to elaborate
    those definitions). All equivalence (`*_iff`), safety, confinement, and liveness theorems live in
    `LeanVirtio/Proofs/`, mirroring `Spec/` 1:1.
-3. **Per-Device Symmetry ([Rule S4](../tools/lint/README.md#rules-s1s5))**:
+3. **Per-Device Symmetry & Mandatory Proof Contract ([Rule S4](../tools/lint/README.md#rules-s1s5))**:
    Every concrete device `<Dev>` under `LeanVirtio/Spec/Device/<Dev>/` provides:
-   - `LeanVirtio/Spec/Device/<Dev>/Protocol.lean` and `Runtime.lean`
-   - `LeanVirtio/Proofs/Device/<Dev>/Protocol.lean` and `Runtime.lean`
+   - `LeanVirtio/Spec/Device/<Dev>/Protocol.lean` and `Runtime.lean`, exporting a
+     `VirtioDeviceSpec <Cfg> <St>` value (defined in `LeanVirtio/Spec/Device/Interface.lean`)
+   - `LeanVirtio/Proofs/Device/<Dev>/Protocol.lean` and `Runtime.lean`, exporting a
+     `VirtioDeviceInvariants` and an unconditional, standard-axiom `theorem` proving
+     `VirtioDeviceLawful <devSpec> <devInv>` (defined in `LeanVirtio/Proofs/Device/Interface.lean`,
+     enforced fail-closed by Rule **S4e**). Proving `VirtioDeviceLawful` automatically grants all
+     universal PCI/MMIO trace invariant, guest-RAM confinement, reset, per-queue reset isolation,
+     pre-`DRIVER_OK` gating, §3.4.1 `SUSPEND` config-write rejection, zero-config-space invariance,
+     and `FEATURES_OK` queue-narrowing theorems.
    - `LeanVirtio/Proofs/Witnesses/Device/<Dev>.lean` (`pos_<dev>_*` and `neg_<dev>_*`)
    - `LeanVirtio/Ambiguities/<Dev>.lean`
 4. **Generated Artifacts**:
    Uncommitted generated outputs live strictly in `.lake/`, `build/` (`export.json`, `sentences.json`,
    `trace.json`), and `dist/` (`index.html`).
+
+## Adding a New Chapter 5 Device Type
+
+When adding a new concrete VirtIO 1.4 device `<Dev>` (for example, `Block` §5.2 or `Net` §5.1):
+
+1. **Trusted Spec (`LeanVirtio/Spec/Device/<Dev>/{Protocol,Runtime}.lean`)**:
+   - Define the static `DeviceProfile`, pure `DeviceProtocol`, and executable/declarative config checks.
+   - Instantiate `def <dev>DeviceSpec : VirtioDeviceSpec <Cfg> <St>` (`LeanVirtio/Spec/Device/Interface.lean`)
+     supplying all 7 executable hooks: `profile`, `configValid`, `transportConfigCompat`, `protocol`,
+     `initConfigBytes`, `onConfigWrite`, and `onFeaturesLockedQueues`.
+   - Export via `LeanVirtio/Spec/Device.lean`.
+2. **Mandatory Contract Proof (`LeanVirtio/Proofs/Device/<Dev>/{Protocol,Runtime}.lean`)**:
+   - Define `def <dev>DeviceInvariants : VirtioDeviceInvariants <dev>DeviceSpec`
+     (`ConfigValid`, `TransportConfigCompat`, `StateInv`, `FeaturesLockedInv`).
+   - Prove an unconditional, standard-axiom theorem (enforced fail-closed by CI Rule **S4e**):
+     `theorem T_<dev>_device_lawful : VirtioDeviceLawful <dev>DeviceSpec <dev>DeviceInvariants`.
+   - Its 20 obligations span 5 groups:
+     1. *Static Profile & Identity*: non-zero Device ID, queue count bounds (`0 < minQueues ≤ U16_MOD`),
+        device-specific feature bits strictly within §2.2 slots (`0..23 ∪ 50..127`), feature dependency
+        slot validity, zero-config-space coherence, and `protocol.profile` equality.
+     2. *Executable ↔ Declarative Config Equivalences*: `configValid_iff`, `transportConfigCompat_iff`.
+     3. *State & Lifecycle Preservation*: `initState_inv`, `onReset_preserves_inv`, `onReset_idempotent`,
+        `onQueueReset_preserves_inv`, `onFeaturesLocked_sound`, `handleChain_preserves_inv`,
+        and `handleChain_oob_queue_faults`.
+     4. *Config-Space & Queue-Narrowing Hook Safety*: `initConfigBytes_length`, `onConfigWrite_preserves_inv`,
+        `onConfigWrite_suspended_not_handled` (§3.4.1), `onConfigWrite_empty_config_not_handled` (§2.5),
+        and `onFeaturesLockedQueues_sound`.
+     5. *Constructive Non-Vacuity & Dual-Polarity Reachability*: `pci_config_inhabited`,
+        `mmio_config_inhabited`, `chain_completion_inhabited`, and `chain_fault_inhabited`.
+   - Once proved, `<dev>` automatically inherits all universal PCI & MMIO theorems from
+     `LeanVirtio/Proofs/Device/Interface.lean` (`VirtioPciInv`/`VirtioMmioInv` trace preservation,
+     end-to-end guest-RAM confinement, full reset soundness, per-queue reset isolation, pre-`DRIVER_OK`
+     gating, §3.4.1 `SUSPEND` config-write rejection, zero-config-space invariance, and `FEATURES_OK`
+     queue-narrowing soundness).
+3. **Witnesses, Traceability, & Mutation Coverage**:
+   - Add `pos_<dev>_*` and `neg_<dev>_*` witnesses in `LeanVirtio/Proofs/Witnesses/Device/<Dev>.lean`
+     (exercising all new `step*`/`run*`/`exec*` entrypoints and every constructor of multi-constructor inductives).
+   - Add `traceability/ledgers/device_<dev>.toml`, `LeanVirtio/Ambiguities/<Dev>.lean`, and `S*`/`P*`/`M*`
+     mutants in `tools/mutation/device.py`.

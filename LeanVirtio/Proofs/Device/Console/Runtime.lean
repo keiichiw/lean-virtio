@@ -38,6 +38,7 @@ module
 public import LeanVirtio.Spec.Device.Console.Runtime
 public import LeanVirtio.Proofs.Device.Console.Protocol
 public import LeanVirtio.Proofs.Device.Runtime
+public import LeanVirtio.Proofs.Device.Interface
 public meta import LeanVirtio.Trace.Attr
 import all LeanVirtio.Trace.Attr
 
@@ -3114,7 +3115,537 @@ theorem T_console_mmio_trace_preserves_consoleInv
       exact ih _ _ (stepConsoleMmio_preserves_consoleInv conCfg mmioCfg pol h a)
   exact hFold acts ds [] hInv
 
+/-! ## 6. Unified `VirtioDeviceLawful` Contract & Runtime Equivalence (§5.3) -/
+
+/-- Bidirectional `exec ↔ decl` equivalence for `consoleTransportConfigCompat` (§5.3.2, §5.3.3). -/
+theorem consoleTransportConfigCompat_iff
+    (conCfg : ConsoleConfig) (offeredFeatures : Nat)
+    (queueMaxSizes : List Nat) (configSpaceSize : Nat) :
+    consoleTransportConfigCompat conCfg offeredFeatures queueMaxSizes configSpaceSize = true ↔
+      ConsoleTransportConfigCompatProp conCfg offeredFeatures queueMaxSizes configSpaceSize := by
+  unfold consoleTransportConfigCompat
+  constructor
+  · intro h
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+    exact ⟨h.1, h.2⟩
+  · intro h
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
+    exact ⟨h.multiport_matches, h.queue_count_exact⟩
+
+/-- Declarative invariants for the §5.3 Console Device (`consoleDeviceSpec`). -/
+def consoleDeviceInvariants : VirtioDeviceInvariants consoleDeviceSpec :=
+  { ConfigValid           := ConsoleConfigValid
+    TransportConfigCompat := ConsoleTransportConfigCompatProp
+    StateInv              := fun _ st => ConsolePortLifecycleInv st
+    FeaturesLockedInv     := fun conCfg df st =>
+      st.multiport = (conCfg.multiport && hasFeatureBit df VIRTIO_CONSOLE_F_MULTIPORT) }
+
+private theorem configSpace_accessValid_empty_con (gen offset width : Nat) :
+    ConfigSpaceState.accessValid { bytes := [], generation := gen } offset width = false := by
+  unfold ConfigSpaceState.accessValid
+  by_cases h1 : width = 1
+  · subst h1; simp
+  · by_cases h2 : width = 2
+    · subst h2; simp
+    · by_cases h4 : width = 4
+      · subst h4; simp
+      · simp [h1, h2, h4]
+
+private theorem validateStatusWrite_reset_val_zero_con
+    (curStatus val : Nat) (acc suspNeg : Bool)
+    (h : validateStatusWrite curStatus val acc suspNeg = .reset) : val = 0 := by
+  cases (validateStatusWrite_iff_rel _ _ _ _ _).mp h
+  rfl
+
+private theorem stepPciDevice_status_ok_transport_eq_con {St : Type}
+    (proto : DeviceProtocol St) (pciCfg : PciDeviceConfig) (pol : QueuePolicy)
+    (ds : PciDeviceState St) (val : Nat) (memAvailIdx : Option UInt16)
+    (ds1 : PciDeviceState St) (tOk : PciState) (kOut : Option BridgeStepOutcome)
+    (hNe : val ≠ 0)
+    (hPair : stepPciDevice proto pciCfg pol ds (.transport (.writeCommon PCI_COMMON_STATUS 1 val) memAvailIdx) =
+      (ds1, .transportStep (.ok tOk) kOut)) :
+    ds1.bridged.transport = tOk := by
+  have hNot0 : (val == 0) = false := beq_false_of_ne hNe
+  have hNotEn : (PCI_COMMON_STATUS == PCI_COMMON_Q_ENABLE) = false := by decide
+  unfold stepPciDevice at hPair; dsimp only at hPair
+  simp only [Bool.false_eq_true, ↓reduceIte] at hPair
+  split at hPair
+  · cases hPair
+  · unfold stepPciBridged at hPair
+    cases hP : stepPci pciCfg ds.bridged.transport (.writeCommon PCI_COMMON_STATUS 1 val) with
+    | readOk _ _ | featuresRejected _ | rejected _ _ =>
+      rw [hP] at hPair; cases hPair
+    | ok t' =>
+      rw [hP] at hPair
+      simp only [hNot0, hNotEn, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hPair
+      cases hPair; rfl
+
+private theorem stepMmioDevice_status_ok_transport_eq_con {St : Type}
+    (proto : DeviceProtocol St) (mmioCfg : MmioDeviceConfig) (pol : QueuePolicy)
+    (ds : MmioDeviceState St) (val : Nat) (memAvailIdx : Option UInt16)
+    (ds1 : MmioDeviceState St) (tOk : MmioState) (kOut : Option BridgeStepOutcome)
+    (hNe : val % U32_MOD ≠ 0)
+    (hPair : stepMmioDevice proto mmioCfg pol ds (.transport (.writeReg MMIO_REG_STATUS 4 val) memAvailIdx) =
+      (ds1, .transportStep (.ok tOk) kOut)) :
+    ds1.bridged.transport = tOk := by
+  have hNot0 : (val % U32_MOD == 0) = false := beq_false_of_ne hNe
+  have hNotReady : (MMIO_REG_STATUS == MMIO_REG_QUEUE_READY) = false := by decide
+  have hNotQCfg : isMmioQueueConfigOffset MMIO_REG_STATUS = false := by decide
+  have hNotNotif : (MMIO_REG_STATUS == MMIO_REG_QUEUE_NOTIFY) = false := by decide
+  unfold stepMmioDevice at hPair; dsimp only at hPair
+  simp only [Bool.false_eq_true, ↓reduceIte] at hPair
+  split at hPair
+  · cases hPair
+  · unfold stepMmioBridged at hPair
+    cases hM : stepMmio mmioCfg ds.bridged.transport (.writeReg MMIO_REG_STATUS 4 val) with
+    | readOk _ _ | featuresRejected _ | rejected _ _ =>
+      rw [hM] at hPair; cases hPair
+    | ok t' =>
+      rw [hM] at hPair
+      simp only [hNot0, hNotReady, hNotQCfg, hNotNotif, Bool.and_false, Bool.false_and,
+        Bool.false_eq_true, ↓reduceIte] at hPair
+      cases hPair; rfl
+
+private theorem stepPciDevice_status_preserves_driverFeatures_con
+    (conCfg : ConsoleConfig) (pciCfg : PciDeviceConfig) (pol : QueuePolicy)
+    (ds : ConsolePciState) (val : Nat) (memAvailIdx : Option UInt16) :
+    val ≠ 0 →
+    (stepPciDevice (consoleProtocol conCfg) pciCfg pol ds
+      (.transport (.writeCommon PCI_COMMON_STATUS 1 val) memAvailIdx)).1.bridged.transport.driverFeatures =
+      ds.bridged.transport.driverFeatures := by
+  intro hNe
+  unfold stepPciDevice; dsimp only
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  split
+  · rfl
+  · unfold stepPciBridged stepPci stepPciWriteCommon
+    simp only [PCI_COMMON_STATUS]
+    cases hVal : validateStatusWrite ds.bridged.transport.status val _ _ with
+    | reset =>
+      exact absurd (validateStatusWrite_reset_val_zero_con _ _ _ _ hVal) hNe
+    | advanced _ | suspendRequested _ | resumeRequested _ | failedLatched _
+    | featuresOkRejected _ | rejected _ =>
+      have hNot0 : (val == 0) = false := beq_false_of_ne hNe
+      simp [hNot0, PCI_COMMON_Q_ENABLE]
+
+private theorem stepMmioDevice_status_preserves_driverFeatures_con
+    (conCfg : ConsoleConfig) (mmioCfg : MmioDeviceConfig) (pol : QueuePolicy)
+    (ds : ConsoleMmioState) (val : Nat) (memAvailIdx : Option UInt16) :
+    val % U32_MOD ≠ 0 →
+    (stepMmioDevice (consoleProtocol conCfg) mmioCfg pol ds
+      (.transport (.writeReg MMIO_REG_STATUS 4 val) memAvailIdx)).1.bridged.transport.driverFeatures =
+      ds.bridged.transport.driverFeatures := by
+  intro hNe
+  unfold stepMmioDevice; dsimp only
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  split
+  · rfl
+  · unfold stepMmioBridged stepMmio stepMmioWrite
+    by_cases hPh : (mmioCfg.deviceId == MMIO_DEVICE_ID_PLACEHOLDER) = true
+    · simp [hPh]
+    · have hPhF : (mmioCfg.deviceId == MMIO_DEVICE_ID_PLACEHOLDER) = false := Bool.eq_false_iff.mpr hPh
+      have hNotCfg : ¬ (MMIO_REG_STATUS ≥ MMIO_REG_CONFIG_BASE) := by decide
+      have hWOk : (4 != 4 || MMIO_REG_STATUS % 4 != 0) = false := by decide
+      simp only [hPhF, hNotCfg, hWOk, Bool.false_eq_true, ↓reduceIte]
+      simp only [MMIO_REG_STATUS]
+      cases hVal : validateStatusWrite ds.bridged.transport.status (val % U32_MOD) _ _ with
+      | reset =>
+        exact absurd (validateStatusWrite_reset_val_zero_con _ _ _ _ hVal) hNe
+      | advanced _ | suspendRequested _ | resumeRequested _ | failedLatched _
+      | featuresOkRejected _ | rejected _ =>
+        have hNot0 : (val % U32_MOD == 0) = false := beq_false_of_ne hNe
+        have hNotQ : isMmioQueueConfigOffset 112 = false := by decide
+        simp [hNot0, hNotQ, MMIO_REG_QUEUE_READY, MMIO_REG_QUEUE_NOTIFY]
+
+/-- **Mandatory Chapter 5 Contract Proof for §5.3 Console Device**:
+    Proves all 20 obligations of `VirtioDeviceLawful` (static identity, feature isolation,
+    bidirectional `*_iff` configs, `ConsolePortLifecycleInv` + `multiport` feature-lock preservation,
+    config-write/queue-narrowing hook safety including §3.4.1 `SUSPEND`, and constructive non-vacuity). -/
+theorem T_console_device_lawful :
+    VirtioDeviceLawful consoleDeviceSpec consoleDeviceInvariants where
+  valid_device_id := by decide
+  valid_queue_bounds := ⟨by decide, by decide, fun _ h => by cases h⟩
+  defined_features_in_device_slots := by decide
+  feature_deps_in_allowed_slots := fun dep hMem => by
+    simp [consoleDeviceSpec, consoleProfile] at hMem
+  config_space_profile_coherent := fun h => by cases h
+  protocol_profile_eq := fun _ => rfl
+  configValid_iff := consoleConfigValid_iff
+  transportConfigCompat_iff := consoleTransportConfigCompat_iff
+  initState_inv := fun cfg _ => initConsoleState_portLifecycleInv cfg
+  onReset_preserves_inv := fun cfg _ _ _ => initConsoleState_portLifecycleInv cfg
+  onReset_idempotent := fun _ _ => rfl
+  onQueueReset_preserves_inv := fun _ _ _ _ hInv => ⟨hInv, fun _ hL => hL⟩
+  onFeaturesLocked_sound := fun cfg df st _ _ =>
+    ⟨(T_console_configureFeatures_sound cfg df st).2.2.1,
+     (T_console_configureFeatures_sound cfg df st).1⟩
+  handleChain_preserves_inv := fun cfg st qIdx reqBytes hasR hasW wCap _ hInv => by
+    dsimp only [consoleDeviceSpec]
+    cases hCall : (consoleProtocol cfg).handleChain st qIdx reqBytes hasR hasW wCap with
+    | complete st' resp =>
+      have hP := T_console_handleChain_preserves_portLifecycleInv cfg st st' qIdx reqBytes hasR hasW wCap resp hInv hCall
+      have hMp := handleConsoleChain_preserves_multiport cfg st st' qIdx reqBytes hasR hasW wCap resp hCall
+      exact ⟨hP, fun df hL => hMp.trans hL⟩
+    | fault st' reason =>
+      have hEq := handleConsoleChain_fault_state_eq cfg st st' qIdx reqBytes hasR hasW wCap reason hCall
+      subst hEq
+      exact ⟨hInv, fun _ hL => hL⟩
+  handleChain_oob_queue_faults := fun _ _ _ _ _ _ _ _ hMax => by cases hMax
+  initConfigBytes_length := fun cfg sz _ hMin _ => by
+    dsimp only [consoleDeviceSpec]
+    rw [initConsoleConfigBytesPadded_length]
+    exact Nat.max_eq_right hMin
+  onConfigWrite_preserves_inv := fun cfg offered df status cs st cfgOff width val st' newBytes? _ hInv hCW => by
+    unfold consoleDeviceSpec consoleOnConfigWrite at hCW
+    dsimp only at hCW
+    split at hCW
+    · cases hCW
+    · split at hCW
+      · split at hCW
+        · cases hCW
+          refine ⟨⟨hInv.ports_in_bounds, hInv.ports_unique⟩, fun hL => hL, fun _ hS => by cases hS⟩
+        · cases hCW
+      · split at hCW <;> cases hCW
+  onConfigWrite_suspended_not_handled := fun cfg offered df status cs st cfgOff width val hSusp st' newBytes? hCW => by
+    unfold consoleDeviceSpec consoleOnConfigWrite at hCW
+    dsimp only at hCW
+    split at hCW
+    · cases hCW
+    · split at hCW
+      · simp [hSusp] at hCW
+      · split at hCW <;> cases hCW
+  onConfigWrite_empty_config_not_handled := fun cfg offered df status cs st cfgOff width val hEmp st' newBytes? hCW => by
+    rcases hEmp with hNoCfg | hBytes
+    · cases hNoCfg
+    · have hAccF : cs.accessValid cfgOff width = false := by
+        cases cs with
+        | mk bs gen =>
+          simp only at hBytes; subst hBytes
+          exact configSpace_accessValid_empty_con gen cfgOff width
+      unfold consoleDeviceSpec consoleOnConfigWrite at hCW
+      simp [hAccF] at hCW
+  onFeaturesLockedQueues_sound := fun cfg df qs => by
+    unfold consoleDeviceSpec consoleOnFeaturesLockedQueues
+    dsimp only
+    split
+    · refine ⟨disableNonPort0Queues_length qs, ?_⟩
+      intro i q' hq'
+      rw [disableNonPort0Queues_getElem?] at hq'
+      cases hq0 : qs[i]? with
+      | none => rw [hq0] at hq'; cases hq'
+      | some q0 =>
+        rw [hq0] at hq'
+        simp only [Option.map_some, Option.some.injEq] at hq'
+        refine ⟨q0, rfl, ?_⟩
+        rw [← hq']
+        split <;> rfl
+    · exact ⟨rfl, fun _ q' hq' => ⟨q', hq', rfl⟩⟩
+  pci_config_inhabited := by
+    let ram : RamLayout := { ranges := [{ addr := 0x100000000, len := 0x100000 }] }
+    let conCfg : ConsoleConfig := { multiport := false, maxNrPorts := 1 }
+    have hProf := (T_console_pci_config_valid_mk ram 8 false 1 0 false 0 false
+      (by decide) (by decide) (by decide) (Or.inr (by decide)) (by decide)).1
+    have hCValid : ConsoleConfigValid conCfg := ⟨by decide, by decide⟩
+    have hCompat : consoleTransportConfigCompat conCfg
+        (mkConsolePciConfig ram 8 false 1 0 false 0 false).offeredFeatures
+        (mkConsolePciConfig ram 8 false 1 0 false 0 false).queueMaxSizes
+        (mkConsolePciConfig ram 8 false 1 0 false 0 false).configSpaceSize = true := by
+      decide
+    exact ⟨conCfg, mkConsolePciConfig ram 8 false 1 0 false 0 false, hCValid, by
+      simpa [VirtioDeviceSpec.pciConfigValid, consoleDeviceSpec,
+        (consoleConfigValid_iff conCfg).mpr hCValid, hCompat] using hProf⟩
+  mmio_config_inhabited := by
+    let ram : RamLayout := { ranges := [{ addr := 0x100000000, len := 0x100000 }] }
+    let conCfg : ConsoleConfig := { multiport := false, maxNrPorts := 1 }
+    have hProf := (T_console_mmio_config_valid_mk ram 8 false 1 0 0
+      (by decide) (by decide) (by decide) (by decide)).1
+    have hCValid : ConsoleConfigValid conCfg := ⟨by decide, by decide⟩
+    have hCompat : consoleTransportConfigCompat conCfg
+        (mkConsoleMmioConfig ram 8 false 1 0 0).offeredFeatures
+        (mkConsoleMmioConfig ram 8 false 1 0 0).queueMaxSizes
+        (mkConsoleMmioConfig ram 8 false 1 0 0).configSpaceSize = true := by
+      decide
+    exact ⟨conCfg, mkConsoleMmioConfig ram 8 false 1 0 0, hCValid, by
+      simpa [VirtioDeviceSpec.mmioConfigValid, consoleDeviceSpec,
+        (consoleConfigValid_iff conCfg).mpr hCValid, hCompat] using hProf⟩
+  chain_completion_inhabited := by
+    let conCfg : ConsoleConfig := { multiport := false, maxNrPorts := 1, initialRxPort0 := [0x41] }
+    let st0 := initConsoleState conCfg
+    let p0' : ConsolePortState :=
+      { portId := 0, driverReady := true, isConsole := true,
+        hostOpen := true, guestOpen := true, cols := 80, rows := 25, rxPending := [] }
+    let st1 : ConsoleState :=
+      { st0 with ports := updateConsolePort st0.ports p0', rxBytesServed := 1, requestsServed := 1 }
+    refine ⟨conCfg, st0, (fun _ => 0), CONSOLE_PORT0_RXQ, [], [GuestRange.mk 0x10000 4],
+      st1, writeConsumerStream (fun _ => 0) [GuestRange.mk 0x10000 4] [0x41], 1,
+      ⟨by decide, by decide⟩, initConsoleState_portLifecycleInv conCfg, rfl⟩
+  chain_fault_inhabited := by
+    let conCfg : ConsoleConfig := { multiport := false, maxNrPorts := 1 }
+    let st0 := initConsoleState conCfg
+    refine ⟨conCfg, st0, (fun _ => 0), CONSOLE_PORT0_RXQ, [GuestRange.mk 0x10000 4], [],
+      st0, (fun _ => 0), .forbiddenReadableBuffers 4,
+      ⟨by decide, by decide⟩, initConsoleState_portLifecycleInv conCfg, rfl⟩
+
+/-- **Console PCI Unified Interface Equivalence**:
+    `consoleDeviceSpec.pciConfigValid`, `initVirtioPciState`, `stepVirtioPci`, and `runVirtioPciTrace`
+    agree identically with `consolePciConfigValid`, `initConsolePciState`, `stepConsolePci`, and
+    `runConsolePciTrace` on EVERY configuration, state, and action trace. -/
+theorem T_console_interface_pci_eq
+    (conCfg : ConsoleConfig) (pciCfg : PciDeviceConfig) (pol : QueuePolicy) (mem : ByteMem) :
+    consoleDeviceSpec.pciConfigValid conCfg pciCfg = consolePciConfigValid conCfg pciCfg ∧
+    initVirtioPciState consoleDeviceSpec conCfg pciCfg mem = initConsolePciState conCfg pciCfg mem ∧
+    (∀ (ds : ConsolePciState) (act : PciDeviceAction),
+      stepVirtioPci consoleDeviceSpec conCfg pciCfg pol ds act = stepConsolePci conCfg pciCfg pol ds act) ∧
+    (∀ (ds : ConsolePciState) (acts : List PciDeviceAction),
+      runVirtioPciTrace consoleDeviceSpec conCfg pciCfg pol ds acts = runConsolePciTrace conCfg pciCfg pol ds acts) := by
+  have hStep : ∀ (ds : ConsolePciState) (act : PciDeviceAction),
+      stepVirtioPci consoleDeviceSpec conCfg pciCfg pol ds act = stepConsolePci conCfg pciCfg pol ds act := by
+    intro ds act
+    cases act with
+    | queue qAct => rfl
+    | transport tAct memAvailIdx =>
+      cases tAct with
+      | writeDeviceConfig offset width val =>
+        unfold stepVirtioPci stepConsolePci consoleDeviceSpec consoleOnConfigWrite
+        dsimp only
+        by_cases hAcc : (!ds.bridged.transport.configSpace.accessValid offset width) = true
+        · simp [hAcc]
+        · simp only [hAcc, Bool.false_eq_true, ↓reduceIte]
+          by_cases hEm : (offset == CONSOLE_CFG_OFF_EMERG_WR) = true
+          · simp only [hEm, ↓reduceIte]
+            by_cases hOk : (!statusHasBit ds.bridged.transport.status VIRTIO_STATUS_SUSPEND &&
+                consoleEmergWriteAllowed pciCfg.offeredFeatures offset width) = true
+            · simp [hOk]
+            · simp [hOk]
+          · simp only [hEm, Bool.false_eq_true, ↓reduceIte]
+            by_cases hLt : offset < CONSOLE_CFG_OFF_EMERG_WR <;> simp [hLt]
+      | writeCommon offset width val =>
+        unfold stepVirtioPci stepConsolePci; dsimp only [consoleDeviceSpec]
+        by_cases hRst : (offset == PCI_COMMON_STATUS && width == 1 && val == 0) = true
+        · simp only [hRst, ↓reduceIte]
+          cases stepPciDevice (consoleProtocol conCfg) pciCfg pol ds
+              (.transport (.writeCommon offset width val) memAvailIdx) with
+          | mk ds1 res => cases res with
+            | queueStep _ => rfl
+            | transportStep tOut _ => cases tOut <;> rfl
+        · have hRstF : (offset == PCI_COMMON_STATUS && width == 1 && val == 0) = false :=
+            Bool.eq_false_iff.mpr hRst
+          simp only [hRstF, Bool.false_eq_true, ↓reduceIte]
+          by_cases hFok : (offset == PCI_COMMON_STATUS && width == 1 && val == STATUS_INIT_FEATURES_OK) = true
+          · simp only [Bool.and_eq_true, beq_iff_eq] at hFok
+            rcases hFok with ⟨⟨rfl, rfl⟩, rfl⟩
+            have hDf := stepPciDevice_status_preserves_driverFeatures_con conCfg pciCfg pol ds
+              STATUS_INIT_FEATURES_OK memAvailIdx (by decide)
+            by_cases hPre : (ds.bridged.transport.status == STATUS_INIT_DRIVER && !ds.bridged.transport.featuresLocked) = true
+            · simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hPre
+              rcases hPre with ⟨hDrv, hUnl⟩
+              simp only [hDrv, hUnl, beq_self_eq_true, Bool.not_false, Bool.and_true, Bool.true_and, ↓reduceIte]
+              cases hPair : stepPciDevice (consoleProtocol conCfg) pciCfg pol ds
+                  (.transport (.writeCommon PCI_COMMON_STATUS 1 STATUS_INIT_FEATURES_OK) memAvailIdx) with
+              | mk ds1 res =>
+                simp only [hPair] at hDf
+                cases hMp : conCfg.multiport with
+                | false =>
+                  simp only [hMp, Bool.false_eq_true, Bool.false_and, ↓reduceIte, consoleOnFeaturesLockedQueues]
+                  cases res with
+                  | queueStep _ => rfl
+                  | transportStep tOut kOut =>
+                    cases tOut with
+                    | ok tOk =>
+                      have hTok := stepPciDevice_status_ok_transport_eq_con (consoleProtocol conCfg) pciCfg pol ds
+                        STATUS_INIT_FEATURES_OK memAvailIdx ds1 tOk kOut (by decide) hPair
+                      subst hTok; rfl
+                    | readOk _ _ | featuresRejected _ | rejected _ _ => rfl
+                | true =>
+                  simp only [hMp, Bool.true_and, ↓reduceIte, consoleOnFeaturesLockedQueues]
+                  cases hHasMp : hasFeatureBit ds.bridged.transport.driverFeatures VIRTIO_CONSOLE_F_MULTIPORT with
+                  | false =>
+                    simp only [hDf, hHasMp, Bool.not_false, ↓reduceIte]
+                    cases res with
+                    | queueStep _ => rfl
+                    | transportStep tOut _ => cases tOut <;> rfl
+                  | true =>
+                    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+                    cases res with
+                    | queueStep _ => rfl
+                    | transportStep tOut kOut =>
+                      cases tOut with
+                      | ok tOk =>
+                        have hTok := stepPciDevice_status_ok_transport_eq_con (consoleProtocol conCfg) pciCfg pol ds
+                          STATUS_INIT_FEATURES_OK memAvailIdx ds1 tOk kOut (by decide) hPair
+                        subst hTok
+                        have hHasMp1 : hasFeatureBit ds1.bridged.transport.driverFeatures VIRTIO_CONSOLE_F_MULTIPORT = true := by
+                          rw [hDf]; exact hHasMp
+                        simp [hHasMp1]
+                      | readOk _ _ | featuresRejected _ | rejected _ _ => rfl
+            · have hPreF : (ds.bridged.transport.status == STATUS_INIT_DRIVER && !ds.bridged.transport.featuresLocked) = false :=
+                Bool.eq_false_iff.mpr hPre
+              have hLhsF : (PCI_COMMON_STATUS == PCI_COMMON_STATUS && 1 == 1 &&
+                  STATUS_INIT_FEATURES_OK == STATUS_INIT_FEATURES_OK &&
+                  ds.bridged.transport.status == STATUS_INIT_DRIVER &&
+                  !ds.bridged.transport.featuresLocked) = false := by
+                simp only [beq_self_eq_true, Bool.true_and] at hPreF ⊢; exact hPreF
+              have hRhsF : (ds.bridged.transport.status == STATUS_INIT_DRIVER &&
+                  !ds.bridged.transport.featuresLocked &&
+                  !hasFeatureBit ds.bridged.transport.driverFeatures VIRTIO_CONSOLE_F_MULTIPORT) = false := by
+                rw [hPreF]; rfl
+              rw [hLhsF, hRhsF]
+              simp only [Bool.false_eq_true, ↓reduceIte]
+              cases conCfg.multiport <;> simp
+          · have hFokF : (offset == PCI_COMMON_STATUS && width == 1 && val == STATUS_INIT_FEATURES_OK) = false :=
+              Bool.eq_false_iff.mpr hFok
+            have hLhsF : (offset == PCI_COMMON_STATUS && width == 1 && val == STATUS_INIT_FEATURES_OK &&
+                ds.bridged.transport.status == STATUS_INIT_DRIVER && !ds.bridged.transport.featuresLocked) = false := by
+              rw [hFokF]; rfl
+            have hRhsF : (conCfg.multiport && offset == PCI_COMMON_STATUS && width == 1 &&
+                val == STATUS_INIT_FEATURES_OK) = false := by
+              cases conCfg.multiport
+              · rfl
+              · simp only [Bool.true_and]; exact hFokF
+            simp only [hLhsF, hRhsF, Bool.false_eq_true, ↓reduceIte]
+      | readCommon _ _ | readIsr | notifyQueue _ _ | readDeviceConfig _ _ | deviceUpdateConfig _ _
+      | deviceSignalUsed _ | deviceSignalNeedsReset | completeQueueReset _
+      | deviceCompleteSuspend _ | deviceCompleteResume _ => rfl
+  refine ⟨by simp [VirtioDeviceSpec.pciConfigValid, consoleDeviceSpec, consoleTransportConfigCompat,
+            consolePciConfigValid, Bool.and_assoc],
+          rfl, hStep, ?_⟩
+  intro ds acts
+  simp only [runVirtioPciTrace, runConsolePciTrace, hStep]
+
+/-- **Console MMIO Unified Interface Equivalence**:
+    `consoleDeviceSpec.mmioConfigValid`, `initVirtioMmioState`, `stepVirtioMmio`, and `runVirtioMmioTrace`
+    agree identically with `consoleMmioConfigValid`, `initConsoleMmioState`, `stepConsoleMmio`, and
+    `runConsoleMmioTrace` on EVERY configuration, state, and action trace. -/
+theorem T_console_interface_mmio_eq
+    (conCfg : ConsoleConfig) (mmioCfg : MmioDeviceConfig) (pol : QueuePolicy) (mem : ByteMem) :
+    consoleDeviceSpec.mmioConfigValid conCfg mmioCfg = consoleMmioConfigValid conCfg mmioCfg ∧
+    initVirtioMmioState consoleDeviceSpec conCfg mmioCfg mem = initConsoleMmioState conCfg mmioCfg mem ∧
+    (∀ (ds : ConsoleMmioState) (act : MmioDeviceAction),
+      stepVirtioMmio consoleDeviceSpec conCfg mmioCfg pol ds act = stepConsoleMmio conCfg mmioCfg pol ds act) ∧
+    (∀ (ds : ConsoleMmioState) (acts : List MmioDeviceAction),
+      runVirtioMmioTrace consoleDeviceSpec conCfg mmioCfg pol ds acts = runConsoleMmioTrace conCfg mmioCfg pol ds acts) := by
+  have hStep : ∀ (ds : ConsoleMmioState) (act : MmioDeviceAction),
+      stepVirtioMmio consoleDeviceSpec conCfg mmioCfg pol ds act = stepConsoleMmio conCfg mmioCfg pol ds act := by
+    intro ds act
+    cases act with
+    | queue qAct => rfl
+    | transport tAct memAvailIdx =>
+      cases tAct with
+      | writeReg offset width val =>
+        unfold stepVirtioMmio stepConsoleMmio; dsimp only [consoleDeviceSpec]
+        by_cases hCfg : offset ≥ MMIO_REG_CONFIG_BASE
+        · simp only [hCfg, ↓reduceIte]
+          by_cases hPh : (mmioCfg.deviceId == MMIO_DEVICE_ID_PLACEHOLDER) = true
+          · simp [hPh]
+          · simp only [hPh, Bool.false_eq_true, ↓reduceIte]
+            unfold consoleOnConfigWrite
+            by_cases hAcc : (!ds.bridged.transport.configSpace.accessValid (offset - MMIO_REG_CONFIG_BASE) width) = true
+            · simp [hAcc]
+            · simp only [hAcc, Bool.false_eq_true, ↓reduceIte]
+              by_cases hEm : (offset - MMIO_REG_CONFIG_BASE == CONSOLE_CFG_OFF_EMERG_WR) = true
+              · simp only [hEm, ↓reduceIte]
+                by_cases hOk : (!statusHasBit ds.bridged.transport.status VIRTIO_STATUS_SUSPEND &&
+                    consoleEmergWriteAllowed mmioCfg.offeredFeatures (offset - MMIO_REG_CONFIG_BASE) width) = true
+                · simp [hOk]
+                · simp [hOk]
+              · simp only [hEm, Bool.false_eq_true, ↓reduceIte]
+                by_cases hLt : offset - MMIO_REG_CONFIG_BASE < CONSOLE_CFG_OFF_EMERG_WR <;> simp [hLt]
+        · simp only [hCfg, ↓reduceIte]
+          by_cases hRst : (offset == MMIO_REG_STATUS && width == 4 && val % U32_MOD == 0) = true
+          · simp only [hRst, ↓reduceIte]
+            cases stepMmioDevice (consoleProtocol conCfg) mmioCfg pol ds
+                (.transport (.writeReg offset width val) memAvailIdx) with
+            | mk ds1 res => cases res with
+              | queueStep _ => rfl
+              | transportStep tOut _ => cases tOut <;> rfl
+          · have hRstF : (offset == MMIO_REG_STATUS && width == 4 && val % U32_MOD == 0) = false :=
+              Bool.eq_false_iff.mpr hRst
+            simp only [hRstF, Bool.false_eq_true, ↓reduceIte]
+            by_cases hFok : (offset == MMIO_REG_STATUS && width == 4 && val % U32_MOD == STATUS_INIT_FEATURES_OK) = true
+            · simp only [Bool.and_eq_true, beq_iff_eq] at hFok
+              rcases hFok with ⟨⟨rfl, rfl⟩, hVMod⟩
+              have hDf := stepMmioDevice_status_preserves_driverFeatures_con conCfg mmioCfg pol ds
+                val memAvailIdx (by rw [hVMod]; decide)
+              by_cases hPre : (ds.bridged.transport.status == STATUS_INIT_DRIVER && !ds.bridged.transport.featuresLocked) = true
+              · simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hPre
+                rcases hPre with ⟨hDrv, hUnl⟩
+                simp only [hDrv, hUnl, hVMod, beq_self_eq_true, Bool.not_false, Bool.and_true, Bool.true_and, ↓reduceIte]
+                cases hPair : stepMmioDevice (consoleProtocol conCfg) mmioCfg pol ds
+                    (.transport (.writeReg MMIO_REG_STATUS 4 val) memAvailIdx) with
+                | mk ds1 res =>
+                  simp only [hPair] at hDf
+                  cases hMp : conCfg.multiport with
+                  | false =>
+                    simp only [hMp, Bool.false_eq_true, Bool.false_and, ↓reduceIte, consoleOnFeaturesLockedQueues]
+                    cases res with
+                    | queueStep _ => rfl
+                    | transportStep tOut kOut =>
+                      cases tOut with
+                      | ok tOk =>
+                        have hTok := stepMmioDevice_status_ok_transport_eq_con (consoleProtocol conCfg) mmioCfg pol ds
+                          val memAvailIdx ds1 tOk kOut (by rw [hVMod]; decide) hPair
+                        subst hTok; rfl
+                      | readOk _ _ | featuresRejected _ | rejected _ _ => rfl
+                  | true =>
+                    simp only [hMp, Bool.true_and, ↓reduceIte, consoleOnFeaturesLockedQueues]
+                    cases hHasMp : hasFeatureBit ds.bridged.transport.driverFeatures VIRTIO_CONSOLE_F_MULTIPORT with
+                    | false =>
+                      simp only [hDf, hHasMp, Bool.not_false, ↓reduceIte]
+                      cases res with
+                      | queueStep _ => rfl
+                      | transportStep tOut _ => cases tOut <;> rfl
+                    | true =>
+                      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+                      cases res with
+                      | queueStep _ => rfl
+                      | transportStep tOut kOut =>
+                        cases tOut with
+                        | ok tOk =>
+                          have hTok := stepMmioDevice_status_ok_transport_eq_con (consoleProtocol conCfg) mmioCfg pol ds
+                            val memAvailIdx ds1 tOk kOut (by rw [hVMod]; decide) hPair
+                          subst hTok
+                          have hHasMp1 : hasFeatureBit ds1.bridged.transport.driverFeatures VIRTIO_CONSOLE_F_MULTIPORT = true := by
+                            rw [hDf]; exact hHasMp
+                          simp [hHasMp1]
+                        | readOk _ _ | featuresRejected _ | rejected _ _ => rfl
+              · have hPreF : (ds.bridged.transport.status == STATUS_INIT_DRIVER && !ds.bridged.transport.featuresLocked) = false :=
+                  Bool.eq_false_iff.mpr hPre
+                have hLhsF : (MMIO_REG_STATUS == MMIO_REG_STATUS && 4 == 4 &&
+                    val % U32_MOD == STATUS_INIT_FEATURES_OK &&
+                    ds.bridged.transport.status == STATUS_INIT_DRIVER &&
+                    !ds.bridged.transport.featuresLocked) = false := by
+                  simp only [hVMod, beq_self_eq_true, Bool.true_and] at hPreF ⊢; exact hPreF
+                have hRhsF : (ds.bridged.transport.status == STATUS_INIT_DRIVER &&
+                    !ds.bridged.transport.featuresLocked &&
+                    !hasFeatureBit ds.bridged.transport.driverFeatures VIRTIO_CONSOLE_F_MULTIPORT) = false := by
+                  rw [hPreF]; rfl
+                rw [hLhsF, hRhsF]
+                simp only [Bool.false_eq_true, ↓reduceIte]
+                cases conCfg.multiport <;> simp
+            · have hFokF : (offset == MMIO_REG_STATUS && width == 4 && val % U32_MOD == STATUS_INIT_FEATURES_OK) = false :=
+                Bool.eq_false_iff.mpr hFok
+              have hLhsF : (offset == MMIO_REG_STATUS && width == 4 && val % U32_MOD == STATUS_INIT_FEATURES_OK &&
+                  ds.bridged.transport.status == STATUS_INIT_DRIVER && !ds.bridged.transport.featuresLocked) = false := by
+                rw [hFokF]; rfl
+              have hRhsF : (conCfg.multiport && offset == MMIO_REG_STATUS && width == 4 &&
+                  val % U32_MOD == STATUS_INIT_FEATURES_OK) = false := by
+                cases conCfg.multiport
+                · rfl
+                · simp only [Bool.true_and]; exact hFokF
+              simp only [hLhsF, hRhsF, Bool.false_eq_true, ↓reduceIte]
+      | readReg _ _ | deviceSignalUsed _ | deviceUpdateConfig _ _ | deviceSignalNeedsReset
+      | completeQueueReset _ | deviceCompleteSuspend _ | deviceCompleteResume _ => rfl
+  refine ⟨by simp [VirtioDeviceSpec.mmioConfigValid, consoleDeviceSpec, consoleTransportConfigCompat,
+            consoleMmioConfigValid, Bool.and_assoc],
+          rfl, hStep, ?_⟩
+  intro ds acts
+  simp only [runVirtioMmioTrace, runConsoleMmioTrace, hStep]
+
 /-! ## OASIS §5.3 Bridged Proof Traceability Bindings -/
+
+attribute [oasis "console.conformance.driver_and_device_clauses" refinement] T_console_device_lawful
+attribute [oasis "console.conformance.driver_and_device_clauses" refinement] T_console_interface_pci_eq
+attribute [oasis "console.conformance.driver_and_device_clauses" refinement] T_console_interface_mmio_eq
 
 attribute [oasis "console.emerg.allow_unconfigured_write" refinement] T_console_pci_emergWrite_pre_init_sound
 attribute [oasis "console.emerg.allow_unconfigured_write" refinement] T_console_mmio_emergWrite_pre_init_sound

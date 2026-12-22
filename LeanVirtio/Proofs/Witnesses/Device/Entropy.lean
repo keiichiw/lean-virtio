@@ -825,6 +825,38 @@ theorem neg_entropy_driver_consume_overread_or_mismatch_rejected :
     entropyDriverConsumeCheck [0x11, 0x22, 0x33, 0xEE] 3 [0x11, 0x22, 0x33, 0xEE] = false := by
   decide
 
+/-- **Positive Witness 10**: Constructively inhabits the unified `VirtioDeviceSpec` interface
+    (`entropyDeviceSpec`, `offeredFeaturesValid`, `acceptedFeaturesValid`, `pciConfigValid`,
+    `mmioConfigValid`, `execVirtioChain`, `initVirtioPciState`, `stepVirtioPci`, `runVirtioPciTrace`,
+    `initVirtioMmioState`, `stepVirtioMmio`, `runVirtioMmioTrace`) on PCI and MMIO (§5.4). -/
+theorem pos_entropy_unified_interface_pci_mmio_and_chain :
+    let v1 := featureBit VIRTIO_F_VERSION_1
+    let pciCfg := mkEntropyPciConfig witnessRam 8 0 false 0 false
+    let mmioCfg := mkEntropyMmioConfig witnessRam 8 0 0
+    let entCfg := witnessEntCfg none
+    let d0 : SplitDesc := { addr := 0x100020000, len := 4, flags := VIRTQ_DESC_F_WRITE, next := 0 }
+    let chainOut := execVirtioChain entropyDeviceSpec entCfg initEntropyState sentinelMem
+      ENTROPY_REQUESTQ [] [GuestRange.mk 0x100020000 2]
+    let (pLive, _) := runVirtioPciTrace entropyDeviceSpec entCfg pciCfg witnessPol
+      (initVirtioPciState entropyDeviceSpec entCfg pciCfg sentinelMem) (pciSplitInitActs 0 1 8)
+    let (pDone, rP) := stepVirtioPci entropyDeviceSpec entCfg pciCfg witnessPol pLive
+      (.queue (.serveSplit 0 1 0 [(0, d0)] [] 0 0))
+    let (mLive, _) := runVirtioMmioTrace entropyDeviceSpec entCfg mmioCfg witnessPol
+      (initVirtioMmioState entropyDeviceSpec entCfg mmioCfg sentinelMem) (mmioInitActs 0 1 8)
+    let (mDone, rM) := stepVirtioMmio entropyDeviceSpec entCfg mmioCfg witnessPol mLive
+      (.queue (.serveSplit 0 1 0 [(0, d0)] [] 0 0))
+    entropyDeviceSpec.offeredFeaturesValid .pci v1 [] false = true ∧
+    entropyDeviceSpec.acceptedFeaturesValid .pci v1 v1 [] false = true ∧
+    entropyDeviceSpec.pciConfigValid entCfg pciCfg = true ∧
+    entropyDeviceSpec.mmioConfigValid entCfg mmioCfg = true ∧
+    entropyDeviceSpec.onConfigWrite entCfg v1 v1 0 (ConfigSpaceState.init 0) initEntropyState 0 1 0 = .delegateTransport ∧
+    (match chainOut with | .completed st' mem' 2 => st'.requestsServed == 1 && mem' 0x100020000 == 0x11 | _ => false) = true ∧
+    rP = .queueStep (.servedSplit { id := 0, len := 4 } 4 true) ∧
+    pDone.mem 0x100020000 = 0x11 ∧
+    rM = .queueStep (.servedSplit { id := 0, len := 4 } 4 true) ∧
+    mDone.mem 0x100020000 = 0x11 := by
+  decide
+
 /-! ## OASIS §5.4 Traceability Bindings (Constructive Witnesses) -/
 
 attribute [oasis "entropy.profile.id_and_single_requestq" witness] pos_entropy_pci_device_ids_and_configs_valid
@@ -855,6 +887,7 @@ attribute [oasis "entropy.op.place_random_bytes_and_partial_fill" witness] neg_e
 attribute [oasis "entropy.op.place_random_bytes_and_partial_fill" witness] neg_entropy_in_order_violation_and_partial_batch_skip_rejected
 
 attribute [oasis "entropy.conformance.driver_and_device_clauses" witness] pos_entropy_pci_split_full_lifecycle_and_scatter_gather
+attribute [oasis "entropy.conformance.driver_and_device_clauses" witness] pos_entropy_unified_interface_pci_mmio_and_chain
 attribute [oasis "entropy.conformance.driver_and_device_clauses" witness] pos_entropy_mmio_packed_indirect_and_ring_reset
 attribute [oasis "entropy.conformance.driver_and_device_clauses" witness] pos_entropy_framing_equivalence_split_buffers
 attribute [oasis "entropy.conformance.driver_and_device_clauses" witness] neg_entropy_empty_pool_and_zero_maxChunk_fault

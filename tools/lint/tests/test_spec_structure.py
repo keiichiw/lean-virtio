@@ -267,6 +267,126 @@ class TestSpecStructuralAudit(unittest.TestCase):
             self.assertTrue(any("S4b (MutationAsymmetry)" in e and "`M*`" in e for e in errs), errs)
             self.assertTrue(any("S4c (UncoveredInductiveCtor)" in e and "DummyEv.b" in e for e in errs), errs)
 
+    def test_s4e_enforces_device_spec_and_unconditional_lawful_proof(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec_dev = root / "LeanVirtio" / "Spec" / "Device"
+            proof_dev = root / "LeanVirtio" / "Proofs" / "Device"
+            wit_dev = root / "LeanVirtio" / "Proofs" / "Witnesses" / "Device"
+            (spec_dev / "Block").mkdir(parents=True)
+            (proof_dev / "Block").mkdir(parents=True)
+            wit_dev.mkdir(parents=True)
+
+            (spec_dev / "Framework.lean").write_text(
+                "structure DeviceProtocol (St : Type) where\n"
+                "  handleChain : St -> Nat -> List UInt8 -> (hasReadableDesc : Bool) -> (hasWritableDesc : Bool) -> Nat -> Unit\n",
+                encoding="utf-8",
+            )
+            (spec_dev / "Interface.lean").write_text("module\n", encoding="utf-8")
+            (spec_dev / "Block" / "Protocol.lean").write_text("module\n", encoding="utf-8")
+            (spec_dev / "Block" / "Runtime.lean").write_text("module\n", encoding="utf-8")
+            (proof_dev / "Block" / "Protocol.lean").write_text("module\n", encoding="utf-8")
+            (proof_dev / "Block" / "Runtime.lean").write_text("module\n", encoding="utf-8")
+            (wit_dev / "Block.lean").write_text(
+                "theorem pos_block_ok : True := trivial\ntheorem neg_block_bad : True := trivial\n",
+                encoding="utf-8",
+            )
+            mutants = [
+                SimpleNamespace(
+                    mutant_id="S01_BLK",
+                    target_module="Block.Protocol",
+                    edits=(SimpleNamespace(rel_path="LeanVirtio/Spec/Device/Block/Protocol.lean"),),
+                ),
+                SimpleNamespace(
+                    mutant_id="P01_BLK",
+                    target_module="Block.Protocol",
+                    edits=(SimpleNamespace(rel_path="LeanVirtio/Spec/Device/Block/Protocol.lean"),),
+                ),
+                SimpleNamespace(
+                    mutant_id="M01_BLK",
+                    target_module="Block.Runtime",
+                    edits=(SimpleNamespace(rel_path="LeanVirtio/Spec/Device/Block/Runtime.lean"),),
+                ),
+            ]
+            spec_decl = {
+                "name": "LeanVirtio.Device.blockDeviceSpec",
+                "module": "LeanVirtio.Spec.Device.Block.Runtime",
+                "kind": "defn",
+                "isInternal": False,
+                "ppType": "LeanVirtio.Device.VirtioDeviceSpec LeanVirtio.Device.BlockConfig LeanVirtio.Device.BlockState",
+                "typeDeps": ["LeanVirtio.Device.VirtioDeviceSpec"],
+                "valueDeps": [],
+            }
+
+            # 1. Missing VirtioDeviceSpec fails S4e.
+            errs_nospec, _ = audit.check_device_symmetry(root, {"declarations": []}, mutants=mutants)
+            self.assertTrue(any("S4e (MissingDeviceSpec)" in e for e in errs_nospec), errs_nospec)
+
+            # 2. Missing VirtioDeviceLawful theorem fails S4e.
+            errs_nolaw, _ = audit.check_device_symmetry(root, {"declarations": [spec_decl]}, mutants=mutants)
+            self.assertTrue(any("S4e (MissingDeviceLawfulProof)" in e for e in errs_nolaw), errs_nolaw)
+
+            # 3. Vacuous conditional `False → VirtioDeviceLawful ...`, `sorryAx`, and `native_decide` are all rejected.
+            bad_candidates = [
+                {
+                    "name": "LeanVirtio.Device.T_block_vacuous",
+                    "module": "LeanVirtio.Proofs.Device.Block.Runtime",
+                    "kind": "thm",
+                    "isInternal": False,
+                    "ppType": "False → LeanVirtio.Device.VirtioDeviceLawful LeanVirtio.Device.blockDeviceSpec inv",
+                    "typeDeps": ["LeanVirtio.Device.VirtioDeviceLawful", "LeanVirtio.Device.blockDeviceSpec"],
+                    "axioms": ["propext"],
+                    "usesNativeDecide": False,
+                },
+                {
+                    "name": "LeanVirtio.Device.T_block_sorry",
+                    "module": "LeanVirtio.Proofs.Device.Block.Runtime",
+                    "kind": "thm",
+                    "isInternal": False,
+                    "ppType": "LeanVirtio.Device.VirtioDeviceLawful LeanVirtio.Device.blockDeviceSpec inv",
+                    "typeDeps": ["LeanVirtio.Device.VirtioDeviceLawful", "LeanVirtio.Device.blockDeviceSpec"],
+                    "axioms": ["sorryAx"],
+                    "usesNativeDecide": False,
+                },
+                {
+                    "name": "LeanVirtio.Device.T_block_native",
+                    "module": "LeanVirtio.Proofs.Device.Block.Runtime",
+                    "kind": "thm",
+                    "isInternal": False,
+                    "ppType": "LeanVirtio.Device.VirtioDeviceLawful LeanVirtio.Device.blockDeviceSpec inv",
+                    "typeDeps": ["LeanVirtio.Device.VirtioDeviceLawful", "LeanVirtio.Device.blockDeviceSpec"],
+                    "axioms": ["propext"],
+                    "usesNativeDecide": True,
+                },
+            ]
+            errs_bad, _ = audit.check_device_symmetry(
+                root, {"declarations": [spec_decl, *bad_candidates]}, mutants=mutants
+            )
+            self.assertTrue(any("S4e (MissingDeviceLawfulProof)" in e for e in errs_bad), errs_bad)
+            self.assertTrue(any("conditional" in e and "sorryAx" in e and "native_decide" in e for e in errs_bad), errs_bad)
+
+            # 4. Unconditional standard-axiom `VirtioDeviceLawful` theorem passes cleanly.
+            good_thm = {
+                "name": "LeanVirtio.Device.T_block_device_lawful",
+                "module": "LeanVirtio.Proofs.Device.Block.Runtime",
+                "kind": "thm",
+                "isInternal": False,
+                "ppType": "LeanVirtio.Device.VirtioDeviceLawful LeanVirtio.Device.blockDeviceSpec LeanVirtio.Device.blockDeviceInvariants",
+                "typeDeps": [
+                    "LeanVirtio.Device.VirtioDeviceLawful",
+                    "LeanVirtio.Device.blockDeviceSpec",
+                    "LeanVirtio.Device.blockDeviceInvariants",
+                ],
+                "axioms": ["propext", "Classical.choice", "Quot.sound"],
+                "usesNativeDecide": False,
+            }
+            errs_ok, meta_ok = audit.check_device_symmetry(
+                root, {"declarations": [spec_decl, good_thm]}, mutants=mutants
+            )
+            self.assertEqual(errs_ok, [])
+            self.assertEqual(meta_ok["devices"]["Block"]["device_specs"], ["LeanVirtio.Device.blockDeviceSpec"])
+            self.assertEqual(meta_ok["devices"]["Block"]["lawful_theorems"], ["LeanVirtio.Device.T_block_device_lawful"])
+
     def test_s5_detects_unguarded_temporal_flow_and_accepts_order_witness(self) -> None:
         sentences = {
             "sentences": [

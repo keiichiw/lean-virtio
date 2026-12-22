@@ -30,5 +30,6 @@ public import LeanVirtio.Spec.Device.Framework
 public import LeanVirtio.Spec.Device.Entropy.Protocol
 public import LeanVirtio.Spec.Device.Console.Protocol
 public import LeanVirtio.Spec.Device.Runtime
+public import LeanVirtio.Spec.Device.Interface
 public import LeanVirtio.Spec.Device.Entropy.Runtime
 public import LeanVirtio.Spec.Device.Console.Runtime

@@ -615,6 +615,54 @@ theorem pos_console_host_control_rx_and_resize_config_sync :
     mRes.bridged.transport.interruptStatus = MMIO_INT_CONFIG_CHANGE := by
   decide
 
+set_option maxRecDepth 2000 in
+set_option maxHeartbeats 800000 in
+/-- **Positive Witness 16**: Constructively inhabits the unified `VirtioDeviceSpec` interface
+    (`consoleDeviceSpec`, `consoleOnConfigWrite`, `consoleOnFeaturesLockedQueues`, `execVirtioChain`,
+    `initVirtioPciState`, `stepVirtioPci`, `runVirtioPciTrace`, `initVirtioMmioState`,
+    `stepVirtioMmio`, `runVirtioMmioTrace`) across all config-write outcome classes and PCI/MMIO
+    multiport fallback (§5.3). -/
+theorem pos_console_unified_interface_pci_mmio_and_hooks :
+    let extra := featureBit VIRTIO_CONSOLE_F_EMERG_WRITE
+    let v1 := featureBit VIRTIO_F_VERSION_1
+    let offered := v1 ||| extra ||| featureBit VIRTIO_CONSOLE_F_MULTIPORT
+    let pciCfg := mkConsolePciConfig witnessRam 8 true 2 extra false 0 false
+    let mmioCfg := mkConsoleMmioConfig witnessRam 8 true 2 extra 0
+    let conCfg : ConsoleConfig := { multiport := true, maxNrPorts := 2, initialRxPort0 := [0x4F, 0x4B] }
+    let cs12 : ConfigSpaceState := { bytes := initConsoleConfigBytes conCfg, generation := 0 }
+    let st0 := initConsoleState conCfg
+    let chainOut := execVirtioChain consoleDeviceSpec { conCfg with multiport := false }
+      (initConsoleState { conCfg with multiport := false }) sentinelMem
+      CONSOLE_PORT0_RXQ [] [GuestRange.mk 0x100020000 4]
+    let p0 := initVirtioPciState consoleDeviceSpec conCfg pciCfg sentinelMem
+    let (pLive, _) := runVirtioPciTrace consoleDeviceSpec conCfg pciCfg witnessPol p0
+      (consolePciInitActs extra 1 [0, 1])
+    let (pEm, rPEm) := stepVirtioPci consoleDeviceSpec conCfg pciCfg witnessPol pLive
+      (.transport (.writeDeviceConfig CONSOLE_CFG_OFF_EMERG_WR 4 0x41))
+    let m0 := initVirtioMmioState consoleDeviceSpec conCfg mmioCfg sentinelMem
+    let (mLive, _) := runVirtioMmioTrace consoleDeviceSpec conCfg mmioCfg witnessPol m0
+      (consoleMmioInitActs extra 1 [0, 1])
+    let (mEm, rMEm) := stepVirtioMmio consoleDeviceSpec conCfg mmioCfg witnessPol mLive
+      (.transport (.writeReg (MMIO_REG_CONFIG_BASE + CONSOLE_CFG_OFF_EMERG_WR) 4 0x42))
+    consoleDeviceSpec.offeredFeaturesValid .pci offered [] false = true ∧
+    consoleDeviceSpec.acceptedFeaturesValid .pci offered (v1 ||| extra) [] false = true ∧
+    consoleDeviceSpec.pciConfigValid conCfg pciCfg = true ∧
+    consoleDeviceSpec.mmioConfigValid conCfg mmioCfg = true ∧
+    consoleOnConfigWrite conCfg offered 0 0 cs12 st0 CONSOLE_CFG_OFF_EMERG_WR 4 0x41 =
+      .handled (applyConsoleEmergWrite st0 0x41) none ∧
+    consoleOnConfigWrite conCfg offered 0 0 cs12 st0 CONSOLE_CFG_OFF_COLS 2 80 = .rejectReadOnly ∧
+    consoleOnConfigWrite conCfg offered 0 VIRTIO_STATUS_SUSPEND cs12 st0 CONSOLE_CFG_OFF_EMERG_WR 4 0x41 =
+      .rejectNotAllowed ∧
+    consoleOnConfigWrite conCfg offered 0 0 cs12 st0 20 4 0 = .rejectOutOfBounds ∧
+    (match chainOut with | .completed _ mem' 2 => mem' 0x100020000 == 0x4F | _ => false) = true ∧
+    pLive.devState.multiport = false ∧
+    rPEm = .transportStep (.ok pLive.bridged.transport) none ∧
+    pEm.devState.emergLog = [0x41] ∧
+    mLive.devState.multiport = false ∧
+    rMEm = .transportStep (.ok mLive.bridged.transport) none ∧
+    mEm.devState.emergLog = [0x42] := by
+  decide
+
 /-! ## OASIS §5.3 Witness Traceability Bindings -/
 
 attribute [oasis "console.ports.one_or_more_and_queues" witness] pos_console_queue_index_mapping_single_and_multiport
@@ -670,6 +718,7 @@ attribute [oasis "console.multiport.init_handshake_order" witness] neg_console_r
 attribute [oasis "console.multiport.init_handshake_order" witness] neg_console_data_plane_closed_port_no_io
 
 attribute [oasis "console.conformance.driver_and_device_clauses" witness] pos_console_pci_single_port_rx_tx_and_reset
+attribute [oasis "console.conformance.driver_and_device_clauses" witness] pos_console_unified_interface_pci_mmio_and_hooks
 attribute [oasis "console.conformance.driver_and_device_clauses" witness] pos_console_mmio_multiport_control_lifecycle_and_port1_io
 attribute [oasis "console.conformance.driver_and_device_clauses" witness] neg_console_receiveq_readable_and_transmitq_writable_fault
 

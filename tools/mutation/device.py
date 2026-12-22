@@ -89,6 +89,7 @@ DEVICE_PROOFS_REL_DIR = Path("LeanVirtio/Proofs/Device")
 
 EXPECTED_SPEC_MODULES: Tuple[str, ...] = (
     "Spec.Device.Framework",
+    "Spec.Device.Interface",
     "Spec.Device.Entropy.Protocol",
     "Spec.Device.Console.Protocol",
     "Spec.Device.Runtime",
@@ -98,6 +99,7 @@ EXPECTED_SPEC_MODULES: Tuple[str, ...] = (
 
 EXPECTED_PROOF_MODULES: Tuple[str, ...] = (
     "Proofs.Device.Framework",
+    "Proofs.Device.Interface",
     "Proofs.Device.Entropy.Protocol",
     "Proofs.Device.Console.Protocol",
     "Proofs.Device.Runtime",
@@ -110,6 +112,7 @@ EXPECTED_PROOF_MODULES: Tuple[str, ...] = (
 # Proof modules corresponding to spec files with paired `exec ↔ decl` (`*_iff`) equivalences.
 DECLARATIVE_PROOF_MODULES: Tuple[str, ...] = (
     "Proofs.Device.Framework",
+    "Proofs.Device.Interface",
     "Proofs.Device.Entropy.Protocol",
     "Proofs.Device.Console.Protocol",
 )
@@ -117,6 +120,7 @@ DECLARATIVE_PROOF_MODULES: Tuple[str, ...] = (
 # Non-witness proof modules that must each contain >= 1 downstream semantic consequence theorem.
 CONSEQUENCE_PROOF_MODULES: Tuple[str, ...] = (
     "Proofs.Device.Framework",
+    "Proofs.Device.Interface",
     "Proofs.Device.Entropy.Protocol",
     "Proofs.Device.Console.Protocol",
     "Proofs.Device.Runtime",
@@ -1365,6 +1369,99 @@ CONJUNCT_DROP_MUTANTS: Tuple[DeviceMutant, ...] = (
             ),
         ),
     ),
+    # --- Shared Device Interface (S70..S74) ---
+    DeviceMutant(
+        "S70_IFACE_PCICFG_DROP_CONFIG_VALID",
+        "conjunct_drop",
+        "§5",
+        "Interface",
+        "Drop `d.configValid cfg` conjunct in `VirtioDeviceSpec.pciConfigValid`",
+        (
+            SpecEdit(
+                "LeanVirtio/Spec/Device/Interface.lean",
+                "def pciConfigValid {Cfg St : Type}\n"
+                "    (d : VirtioDeviceSpec Cfg St) (cfg : Cfg) (pciCfg : PciDeviceConfig) : Bool :=\n"
+                "  d.configValid cfg &&\n"
+                "  d.profile.pciConfigValid pciCfg &&",
+                "def pciConfigValid {Cfg St : Type}\n"
+                "    (d : VirtioDeviceSpec Cfg St) (cfg : Cfg) (pciCfg : PciDeviceConfig) : Bool :=\n"
+                "  true &&\n"
+                "  d.profile.pciConfigValid pciCfg &&",
+            ),
+        ),
+    ),
+    DeviceMutant(
+        "S71_IFACE_PCICFG_DROP_COMPAT",
+        "conjunct_drop",
+        "§5",
+        "Interface",
+        "Drop `d.transportConfigCompat` conjunct in `VirtioDeviceSpec.pciConfigValid`",
+        (
+            SpecEdit(
+                "LeanVirtio/Spec/Device/Interface.lean",
+                "  d.profile.pciConfigValid pciCfg &&\n"
+                "  d.transportConfigCompat cfg pciCfg.offeredFeatures pciCfg.queueMaxSizes pciCfg.configSpaceSize",
+                "  d.profile.pciConfigValid pciCfg &&\n"
+                "  true",
+            ),
+        ),
+    ),
+    DeviceMutant(
+        "S72_IFACE_MMIOCFG_DROP_COMPAT",
+        "conjunct_drop",
+        "§5",
+        "Interface",
+        "Drop `d.transportConfigCompat` conjunct in `VirtioDeviceSpec.mmioConfigValid`",
+        (
+            SpecEdit(
+                "LeanVirtio/Spec/Device/Interface.lean",
+                "  d.profile.mmioConfigValid mmioCfg &&\n"
+                "  d.transportConfigCompat cfg mmioCfg.offeredFeatures mmioCfg.queueMaxSizes mmioCfg.configSpaceSize",
+                "  d.profile.mmioConfigValid mmioCfg &&\n"
+                "  true",
+            ),
+        ),
+    ),
+    DeviceMutant(
+        "S73_IFACE_PCI_RESET_DROP_INIT_BYTES",
+        "conjunct_drop",
+        "§2.4",
+        "Interface",
+        "Skip restoring `d.initConfigBytes` on PCI `Status = 0` reset in `stepVirtioPci`",
+        (
+            SpecEdit(
+                "LeanVirtio/Spec/Device/Interface.lean",
+                "        let cs' := { ds1.bridged.transport.configSpace with\n"
+                "          bytes := d.initConfigBytes cfg pciCfg.configSpaceSize }",
+                "        let cs' := { ds1.bridged.transport.configSpace with\n"
+                "          bytes := ds1.bridged.transport.configSpace.bytes }",
+            ),
+        ),
+    ),
+    DeviceMutant(
+        "S74_IFACE_MMIO_FOK_DROP_NARROW_QUEUES",
+        "conjunct_drop",
+        "§3.1.1",
+        "Interface",
+        "Skip applying `d.onFeaturesLockedQueues` on MMIO `FEATURES_OK` in `stepVirtioMmio`",
+        (
+            SpecEdit(
+                "LeanVirtio/Spec/Device/Interface.lean",
+                "      let (ds1, res) := stepMmioDevice (d.protocol cfg) mmioCfg pol ds act\n"
+                "      match res with\n"
+                "      -- §3.1.1: successful `FEATURES_OK` applies device queue-narrowing hook, ignoring prior snapshot.\n"
+                "      | .transportStep (.ok _) kOut =>\n"
+                "        let t' := { ds1.bridged.transport with\n"
+                "          queues := d.onFeaturesLockedQueues cfg ds1.bridged.transport.driverFeatures ds1.bridged.transport.queues }",
+                "      let (ds1, res) := stepMmioDevice (d.protocol cfg) mmioCfg pol ds act\n"
+                "      match res with\n"
+                "      -- §3.1.1: successful `FEATURES_OK` applies device queue-narrowing hook, ignoring prior snapshot.\n"
+                "      | .transportStep (.ok _) kOut =>\n"
+                "        let t' := { ds1.bridged.transport with\n"
+                "          queues := ds1.bridged.transport.queues }",
+            ),
+        ),
+    ),
 )
 
 PAIRED_CLAUSE_MUTANTS: Tuple[DeviceMutant, ...] = (
@@ -2057,6 +2154,25 @@ PAIRED_CLAUSE_MUTANTS: Tuple[DeviceMutant, ...] = (
                 "LeanVirtio/Spec/Device/Console/Protocol.lean",
                 "  decide (0 < totalRangeBytes writable)",
                 "  decide (0 ≤ totalRangeBytes writable)",
+            ),
+        ),
+    ),
+    DeviceMutant(
+        "P35_PAIR_IFACE_PCICFG_DROP_QUEUES_COMPAT",
+        "paired_clause",
+        "§5",
+        "Interface",
+        "Symmetrically replace `pciCfg.queueMaxSizes` with `[]` in BOTH `VirtioDeviceSpec.pciConfigValid` and `VirtioDevicePciConfigProp` (preserving `pciConfigValid_iff`, killed by `T_console_device_lawful` & witnesses)",
+        (
+            SpecEdit(
+                "LeanVirtio/Spec/Device/Interface.lean",
+                "  d.transportConfigCompat cfg pciCfg.offeredFeatures pciCfg.queueMaxSizes pciCfg.configSpaceSize",
+                "  d.transportConfigCompat cfg pciCfg.offeredFeatures [] pciCfg.configSpaceSize",
+            ),
+            SpecEdit(
+                "LeanVirtio/Spec/Device/Interface.lean",
+                "  transport_compat : TransportConfigCompat cfg pciCfg.offeredFeatures pciCfg.queueMaxSizes pciCfg.configSpaceSize",
+                "  transport_compat : TransportConfigCompat cfg pciCfg.offeredFeatures [] pciCfg.configSpaceSize",
             ),
         ),
     ),

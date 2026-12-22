@@ -44,6 +44,11 @@ to fail closed on structural specification blind spots:
                                          `LeanVirtio/Spec/Device/<Dev>/Protocol.lean`
                                   - S4d: `DeviceProtocol.handleChain` exposes BOTH
                                          `hasReadableDesc : Bool` and `hasWritableDesc : Bool`
+                                  - S4e: every concrete device `<Dev>` instantiates
+                                         `VirtioDeviceSpec` in `Spec/Device/<Dev>/{Protocol,Runtime}.lean`
+                                         and proves an unconditional, standard-axiom `theorem` of
+                                         `VirtioDeviceLawful` for it in
+                                         `Proofs/Device/<Dev>/{Protocol,Runtime}.lean`
   S5 (Temporal Flow Closure)  : Every temporal/causal ordering sentence in a
                                 `kind = "protocol"` flow across `traceability/ledgers/*.toml`
                                 MUST be backed by a requirement with `negative_witnesses`,
@@ -79,6 +84,9 @@ def _spec_src_root(lean_root: Path) -> Path:
 
 KNOB_STRUCT_SUFFIXES = ("Config", "Policy", "Profile", "Features")
 STATE_STRUCT_SUFFIXES = ("State", "World")
+STANDARD_LEAN_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
+_DEVICE_SPEC_HEAD_RE = re.compile(r"^(?:LeanVirtio\.Device\.)?VirtioDeviceSpec\b")
+_DEVICE_LAWFUL_HEAD_RE = re.compile(r"^(?:LeanVirtio\.Device\.)?VirtioDeviceLawful\b")
 
 VALID_ALLOW_CATEGORIES = frozenset(
     {
@@ -543,10 +551,92 @@ def check_device_symmetry(
                         f"in `{dev_mod}` is never referenced in any theorem/witness in `export.json`"
                     )
 
+        # S4e: Unified `VirtioDeviceSpec` instantiation + unconditional `VirtioDeviceLawful` theorem.
+        device_specs: list[str] = []
+        lawful_theorems: list[str] = []
+        if new_layout and (src_root / "LeanVirtio" / "Spec" / "Device" / "Interface.lean").is_file():
+            spec_mod_set = {
+                f"LeanVirtio.Spec.Device.{dev}.Protocol",
+                f"LeanVirtio.Spec.Device.{dev}.Runtime",
+            }
+            proof_mod_set = {
+                f"LeanVirtio.Proofs.Device.{dev}.Protocol",
+                f"LeanVirtio.Proofs.Device.{dev}.Runtime",
+            }
+            for d in decls:
+                if d.get("isInternal"):
+                    continue
+                if d.get("module") not in spec_mod_set:
+                    continue
+                if d.get("kind") not in {"defn", "def", "abbrev"}:
+                    continue
+                tdeps = set(d.get("typeDeps") or ())
+                if "LeanVirtio.Device.VirtioDeviceSpec" not in tdeps:
+                    continue
+                pp_type = str(d.get("ppType", "")).strip()
+                if pp_type and not _DEVICE_SPEC_HEAD_RE.match(pp_type):
+                    continue
+                device_specs.append(str(d["name"]))
+
+            if not device_specs:
+                errors.append(
+                    f"S4e (MissingDeviceSpec): device `{dev}` has no non-internal "
+                    "`VirtioDeviceSpec` instantiation in "
+                    f"`LeanVirtio/Spec/Device/{dev}/{{Protocol,Runtime}}.lean`"
+                )
+            else:
+                spec_name_set = set(device_specs)
+                rejected_reasons: list[str] = []
+                for d in decls:
+                    if d.get("isInternal"):
+                        continue
+                    if d.get("module") not in proof_mod_set:
+                        continue
+                    if d.get("kind") != "thm":
+                        continue
+                    tdeps = set(d.get("typeDeps") or ())
+                    if "LeanVirtio.Device.VirtioDeviceLawful" not in tdeps:
+                        continue
+                    if not (tdeps & spec_name_set):
+                        continue
+                    dname = str(d["name"])
+                    pp_type = str(d.get("ppType", "")).strip()
+                    if not _DEVICE_LAWFUL_HEAD_RE.match(pp_type):
+                        rejected_reasons.append(
+                            f"`{dname}` is conditional/non-direct (`{pp_type[:80]}`)"
+                        )
+                        continue
+                    if d.get("usesNativeDecide"):
+                        rejected_reasons.append(f"`{dname}` uses `native_decide`")
+                        continue
+                    axioms = set(d.get("axioms") or ())
+                    bad_axioms = sorted(axioms - STANDARD_LEAN_AXIOMS)
+                    if bad_axioms:
+                        rejected_reasons.append(
+                            f"`{dname}` depends on non-standard axioms {bad_axioms}"
+                        )
+                        continue
+                    lawful_theorems.append(dname)
+
+                if not lawful_theorems:
+                    hint = (
+                        f" (rejected candidates: {'; '.join(rejected_reasons)})"
+                        if rejected_reasons
+                        else ""
+                    )
+                    errors.append(
+                        f"S4e (MissingDeviceLawfulProof): device `{dev}` defines "
+                        f"`VirtioDeviceSpec` {sorted(device_specs)} but has no unconditional, "
+                        "standard-axiom `theorem` proving `VirtioDeviceLawful` for it in "
+                        f"`LeanVirtio/Proofs/Device/{dev}/{{Protocol,Runtime}}.lean`{hint}"
+                    )
+
         per_device_summary[dev] = {
             "mutants": counts,
             "inductive_ctors_checked": checked_ctors,
             "inductive_ctors_uncovered": len(uncovered_ctors),
+            "device_specs": sorted(device_specs),
+            "lawful_theorems": sorted(lawful_theorems),
         }
 
     return errors, {"devices": per_device_summary}

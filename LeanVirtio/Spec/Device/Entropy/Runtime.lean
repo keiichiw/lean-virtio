@@ -31,6 +31,7 @@ module
 
 public import LeanVirtio.Spec.Device.Entropy.Protocol
 public import LeanVirtio.Spec.Device.Runtime
+public import LeanVirtio.Spec.Device.Interface
 public meta import LeanVirtio.Trace.Attr
 import all LeanVirtio.Trace.Attr
 
@@ -376,6 +377,18 @@ def stepEntropyMmioExplicitFill
       | none =>
         (ds, .invalidQueueOrMode)
 
+/-! ## 4. Unified `VirtioDeviceSpec` Instantiation (§5.4) -/
+
+/-- Unified `VirtioDeviceSpec` instantiation for the OASIS VIRTIO 1.4 §5.4 Entropy Device. -/
+def entropyDeviceSpec : VirtioDeviceSpec EntropyConfig EntropyState :=
+  { profile                := entropyProfile
+    configValid            := fun _ => true
+    transportConfigCompat  := fun _ _ _ _ => true
+    protocol               := entropyProtocol
+    initConfigBytes        := fun _ sz => List.replicate sz 0
+    onConfigWrite          := fun _ _ _ _ _ _ _ _ _ => .delegateTransport
+    onFeaturesLockedQueues := fun _ _ qs => qs }
+
 /-! ## OASIS §5.4 Bridged Traceability Bindings -/
 
 attribute [oasis "entropy.profile.id_and_single_requestq" definition] mkEntropyPciConfig
@@ -383,6 +396,7 @@ attribute [oasis "entropy.profile.id_and_single_requestq" definition] mkEntropyM
 
 attribute [oasis "entropy.conformance.driver_and_device_clauses" definition] mkEntropyPciConfig
 attribute [oasis "entropy.conformance.driver_and_device_clauses" definition] mkEntropyMmioConfig
+attribute [oasis "entropy.conformance.driver_and_device_clauses" definition] entropyDeviceSpec
 attribute [oasis "entropy.conformance.driver_and_device_clauses" definition] stepEntropyPci
 attribute [oasis "entropy.conformance.driver_and_device_clauses" definition] stepEntropyMmio
 attribute [oasis "entropy.conformance.driver_and_device_clauses" definition] stepEntropyPciExplicitFill
